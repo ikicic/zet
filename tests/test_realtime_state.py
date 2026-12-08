@@ -13,14 +13,13 @@ class RealtimeVehicleIdentityTest(unittest.TestCase):
         self.clock = clock.start()
         self.addCleanup(clock.stop)
         self.state = RealtimeState(vehicles={}, timestamp=0, active_static_key=None)
-        self.snapshot = StaticDataSnapshot(
+        self.snapshot = StaticDataSnapshot.build(
             key='static',
-            static_data=StaticData(
+            data=StaticData(
                 trip_to_shape_id={'trip-a': 'shape-a', 'trip-b': 'shape-b'},
                 trip_to_block_id={'trip-a': '1102', 'trip-b': '1208'},
-                shapes={}, route_ids=[11, 12], calendar_dates=set(),
+                shapes={}, route_ids=[11, 12],
             ),
-            formatted_json_big='', formatted_json_small='',
         )
         self.vehicle = ParsedVehicle(
             vehicle_id='102204', trip_id='trip-a', route_id=11,

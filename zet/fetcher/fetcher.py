@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from collections import deque
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError
@@ -9,6 +10,7 @@ import argparse
 import csv
 import datetime
 import gzip
+import hashlib
 import io
 import json
 import logging
@@ -34,6 +36,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 MAX_SNAPSHOT_COUNT = 10000
+STATIC_ARCHIVE_HISTORY = 3
 MIN_UNCHANGED_DELAY = 1.5
 MAX_UNCHANGED_DELAY = 10.0
 UNCHANGED_BACKOFF_FACTOR = 1.01
@@ -79,9 +82,10 @@ class RealtimeSnapshotData(SnapshotData):
 class StaticSnapshotData(SnapshotData):
     INVALID_DATE = datetime.date(1970, 1, 1)
     calendar_date: datetime.date
+    has_schedule_files: bool
 
     def is_valid(self) -> bool:
-        return self.calendar_date > self.INVALID_DATE
+        return self.has_schedule_files
 
 
 def process_gtfs_realtime(
@@ -108,13 +112,21 @@ def process_gtfs_realtime(
 def process_gtfs_static(
     raw_data: bytes,
     fetched_at: datetime.datetime,
+    *,
+    gzipped_data: bytes | None = None,
 ) -> StaticSnapshotData:
-    """Read the calendar date (from calendar.txt) from the GTFS static data."""
+    """Keep the calendar start as optional metadata for the recording."""
     calendar_date = StaticSnapshotData.INVALID_DATE
+    has_schedule_files = False
     try:
         with zipfile.ZipFile(io.BytesIO(raw_data)) as zip_file:
-            with zip_file.open('calendar.txt') as file:
-                csv_lines = file.read().decode('utf-8').splitlines()
+            members = set(zip_file.namelist())
+            required = {'trips.txt', 'routes.txt', 'stops.txt', 'stop_times.txt'}
+            has_schedule_files = required <= members
+            csv_lines = []
+            if 'calendar.txt' in members:
+                with zip_file.open('calendar.txt') as file:
+                    csv_lines = file.read().decode('utf-8-sig').splitlines()
         for row in csv.DictReader(csv_lines):
             # Parse the YYYYMMDD date.
             date = datetime.date(
@@ -129,13 +141,19 @@ def process_gtfs_static(
     except Exception as e:
         logger.error(f"Error processing GTFS static data: {e}")
 
-    gzipped_data = gzip.compress(raw_data)
+    if gzipped_data is None:
+        gzipped_data = gzip.compress(raw_data)
     return StaticSnapshotData(
         raw_data=raw_data, gzipped_data=gzipped_data,
-        calendar_date=calendar_date, fetched_at=fetched_at)
+        calendar_date=calendar_date, fetched_at=fetched_at,
+        has_schedule_files=has_schedule_files)
 
 
 class WebSocketSnapshotServer(WebSocketServer):
+    def __init__(self, port: int):
+        self._recent_archive_keys: deque[bytes] = deque(maxlen=STATIC_ARCHIVE_HISTORY)
+        super().__init__(port, kinds_order=["static-snapshot", "realtime-snapshot"])
+
     def update_realtime_snapshot(self, snapshot: RealtimeSnapshotData):
         data = json.dumps({
             "kind": "realtime",
@@ -145,12 +163,20 @@ class WebSocketSnapshotServer(WebSocketServer):
         super().update_data("realtime-snapshot", data, max_history=10)
 
     def update_static_snapshot(self, snapshot: StaticSnapshotData):
+        if not snapshot.is_valid():
+            return
+        # A reconnect must replay the same distinct ZIPs in the same order as
+        # a continuously connected client, even if ZET republishes an older ZIP.
+        key = hashlib.sha256(snapshot.raw_data).digest()
+        if key in self._recent_archive_keys:
+            return
         data = json.dumps({
             "kind": "static",
             "fetched_at": snapshot.fetched_at.timestamp(),
             "gzipped_data": snapshot.gzipped_data.hex(),
         })
-        super().update_data("static-snapshot", data, max_history=3)
+        super().update_data("static-snapshot", data, max_history=STATIC_ARCHIVE_HISTORY)
+        self._recent_archive_keys.append(key)
 
 
 @dataclass(frozen=True)
@@ -253,8 +279,7 @@ class Fetcher:
         self.db_conn, self.db_cursor, self.db_path = self.setup_database(db_dir)
 
         # First send the static data, then the realtime data.
-        self.ws_server = WebSocketSnapshotServer(
-            ws_port, kinds_order=["static-snapshot", "realtime-snapshot"])
+        self.ws_server = WebSocketSnapshotServer(ws_port)
 
         for static_data in old_static_data:
             self.store_static_snapshot(static_data)
@@ -356,8 +381,7 @@ class Fetcher:
         else:
             data = process_gtfs_static(raw_data, fetched_at)
             self.current_static_snapshot = data
-            if data.is_valid():
-                self.ws_server.update_static_snapshot(data)
+            self.ws_server.update_static_snapshot(data)
             gzipped_data = data.gzipped_data
 
         try:
@@ -551,8 +575,8 @@ def create_parser():
     add('--old-static-url-regex', type=str,
         default=r'href="(/gtfs-scheduled/scheduled-000-[0-9]+\.zip)"',
         help="Regex to extract the static GTFS data URL from the static-list-url")
-    add('--old-static-count', type=int, default=2,
-        help="Number of static URLs to download")
+    add('--old-static-count', type=int, default=STATIC_ARCHIVE_HISTORY,
+        help="Number of listed archives to load at startup, including the latest")
     add('--realtime-dt', type=float, default=10,
         help="Time interval between realtime GTFS data fetches in seconds")
     add('--static-dt', type=float, default=3600,

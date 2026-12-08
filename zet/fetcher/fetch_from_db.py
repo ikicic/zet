@@ -9,13 +9,16 @@ fetcher does.
 import argparse
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+import gzip
 import json
 import logging
 import sqlite3
 import time
+import zlib
 
-from zet.utils.websocket_server import WebSocketServer
+from zet.fetcher.fetcher import WebSocketSnapshotServer, process_gtfs_static
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -64,18 +67,18 @@ def replay(args: CmdlineArgs):
                      f"{len(realtime_rows) - 1}, got {args.start}")
         return
 
-    ws_server = WebSocketServer(
-        args.ws_port, kinds_order=["static-snapshot", "realtime-snapshot"])
+    ws_server = WebSocketSnapshotServer(args.ws_port)
 
     # Send static snapshots immediately.
     for fetched_at, gzipped_data in static_rows:
-        data = json.dumps({
-            "kind": "static",
-            "fetched_at": fetched_at,
-            "gzipped_data": gzipped_data.hex(),
-        })
-        ws_server.update_data("static-snapshot", data, max_history=3)
-        logger.info(f"Sent static snapshot (fetched_at={fetched_at})")
+        try:
+            raw_data = gzip.decompress(gzipped_data)
+        except (OSError, EOFError, zlib.error) as error:
+            logger.warning("Skipping damaged static recording at %s: %s", fetched_at, error)
+            continue
+        snapshot = process_gtfs_static(
+            raw_data, datetime.fromtimestamp(fetched_at).astimezone(), gzipped_data=gzipped_data)
+        ws_server.update_static_snapshot(snapshot)
 
     # Replay realtime snapshots.
     idx = args.start

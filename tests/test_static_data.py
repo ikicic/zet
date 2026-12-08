@@ -1,4 +1,4 @@
-import datetime
+from datetime import datetime, timezone
 import gzip
 import io
 from itertools import accumulate
@@ -9,19 +9,20 @@ from unittest.mock import patch
 
 from google.transit import gtfs_realtime_pb2
 
+from zet.fetcher.fetcher import WebSocketSnapshotServer, process_gtfs_static
 from zet.webserver.webserver import GtfsServer, StaticData, STATIC_REFERENCE_SYSTEM
 
 
-def make_archive(route_id: int, date: str = '20260103',
-                 overrides: dict[str, str] | None = None) -> bytes:
+def make_archive(route_id: int,
+                 overrides: dict[str, str | None] | None = None) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as archive:
         files = {
             'trips.txt': 'trip_id,shape_id\ntrip,shape\n',
             'shapes.txt': (
                 'shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n'
-                'shape,45.815,15.9819,1\n'),
-            'calendar_dates.txt': f'date\n{date}\n',
+                'shape,45.815,15.9819,1\nshape,45.816,15.9829,2\n'),
+            'calendar_dates.txt': 'service_id,date,exception_type\nsvc,20260103,1\n',
             'routes.txt': f'route_id\n{route_id}\n',
             'stops.txt': ('stop_id,stop_lat,stop_lon\n'
                           'a,45.815,15.9819\nb,45.816,15.9829\n'),
@@ -30,7 +31,8 @@ def make_archive(route_id: int, date: str = '20260103',
         }
         files.update(overrides or {})
         for name, content in files.items():
-            archive.writestr(name, content)
+            if content is not None:
+                archive.writestr(name, content)
     return buffer.getvalue()
 
 
@@ -38,6 +40,22 @@ def load_archive(server: GtfsServer, raw: bytes, mtime: int = 0) -> None:
     server._process_static_data({
         'gzipped_data': gzip.compress(raw, mtime=mtime).hex(),
     })
+
+
+def make_feed(*trip_ids: str) -> gtfs_realtime_pb2.FeedMessage:
+    feed = gtfs_realtime_pb2.FeedMessage()
+    feed.header.gtfs_realtime_version = '2.0'
+    feed.header.timestamp = 1000
+    for index, trip_id in enumerate(trip_ids):
+        entity = feed.entity.add()
+        entity.id = str(index)
+        entity.vehicle.vehicle.id = entity.id
+        entity.vehicle.trip.trip_id = trip_id
+        entity.vehicle.trip.route_id = '6'
+        entity.vehicle.timestamp = feed.header.timestamp
+        entity.vehicle.position.latitude = 45.815
+        entity.vehicle.position.longitude = 15.9819
+    return feed
 
 
 class CoordinateCompressionTest(unittest.TestCase):
@@ -63,19 +81,9 @@ class StaticSnapshotTest(unittest.TestCase):
         self.server = GtfsServer('ws://example.invalid')
 
     def test_vehicle_details_reach_realtime_payload_and_refresh_with_static_data(self):
-        feed = gtfs_realtime_pb2.FeedMessage()
-        feed.header.gtfs_realtime_version = '2.0'
-        feed.header.timestamp = int(datetime.datetime(
-            2026, 1, 3, 12, tzinfo=datetime.timezone.utc).timestamp())
-        for trip_id, vehicle_id in [('trip', '102202'), ('other', '00395')]:
-            entity = feed.entity.add()
-            entity.id = f'entity-{vehicle_id}'
-            entity.vehicle.vehicle.id = vehicle_id
-            entity.vehicle.trip.trip_id = trip_id
-            entity.vehicle.trip.route_id = '6'
-            entity.vehicle.timestamp = feed.header.timestamp
-            entity.vehicle.position.latitude = 45.815
-            entity.vehicle.position.longitude = 15.9819
+        feed = make_feed('trip', 'other')
+        feed.entity[0].vehicle.vehicle.id = '102202'
+        feed.entity[1].vehicle.vehicle.id = '00395'
 
         def vehicles():
             _, message = self.server.process_feed(feed)
@@ -99,7 +107,9 @@ class StaticSnapshotTest(unittest.TestCase):
         self.assertEqual(enriched['shapeIds'], ['shape', 'shape'])
 
         # Missing optional fields must not hide vehicles or retain stale values.
-        load_archive(self.server, make_archive(6))
+        load_archive(self.server, make_archive(6, overrides={
+            'trips.txt': 'trip_id,shape_id\ntrip,shape\nother,shape\n',
+        }))
         feed.entity[0].vehicle.ClearField('vehicle')
         feed.header.timestamp += 1
         missing = vehicles()
@@ -111,7 +121,7 @@ class StaticSnapshotTest(unittest.TestCase):
         data = StaticData.from_zip_data(make_archive(6, overrides={
             'trips.txt': 'trip_id,shape_id,block_id\ntrip,shape,\n',
         }))
-        self.assertEqual(data.trip_to_block_id, {})
+        self.assertIsNone(data.trip_to_block_id.get('trip'))
 
     def test_stops_are_ordered_and_shared_between_shapes(self):
         data = StaticData.from_zip_data(make_archive(6, overrides={
@@ -213,38 +223,124 @@ class StaticSnapshotTest(unittest.TestCase):
             self.assertEqual(response.headers['Cache-Control'], 'public, max-age=5184000')
             self.assertEqual(client.get('/static/big/v1/missing').status_code, 404)
 
-    def test_selects_snapshot_for_feed_date_in_zagreb(self):
-        for utc_time, local_date in (
-            ('2026-01-02T23:30:00+00:00', '20260103'),
-            ('2026-07-02T22:30:00+00:00', '20260703'),
-        ):
-            with self.subTest(utc_time=utc_time):
-                server = GtfsServer('ws://example.invalid')
-                load_archive(server, make_archive(6, local_date))
-                expected_key = server.recent_static_snapshots[-1].key
-                # A newer archive for a different date must not be selected.
-                load_archive(server, make_archive(7, '20990101'))
-                feed = gtfs_realtime_pb2.FeedMessage()
-                feed.header.gtfs_realtime_version = '2.0'
-                feed.header.timestamp = int(
-                    datetime.datetime.fromisoformat(utc_time).timestamp())
-                entity = feed.entity.add()
-                entity.id = 'vehicle'
-                entity.vehicle.trip.trip_id = 'trip'
-                entity.vehicle.trip.route_id = '6'
-                entity.vehicle.timestamp = feed.header.timestamp
-                entity.vehicle.position.latitude = 45.815
-                entity.vehicle.position.longitude = 15.9819
-                _, message = server.process_feed(feed)
-                self.assertIsNotNone(message)
-                state = json.loads(message.version2)
-                self.assertEqual(state['activeStaticKey'], expected_key)
-                self.assertEqual(state['vehicles']['shapeIds'], ['shape'])
+    def test_union_serves_mixed_trips_and_keeps_each_versions_geometry(self):
+        load_archive(self.server, make_archive(6, overrides={
+            'trips.txt': ('trip_id,shape_id,block_id\n'
+                          'old,shape,10\nshared,shape,20\nfallback,shape,40\n'),
+            'stop_times.txt': 'trip_id,stop_id,stop_sequence\nold,a,1\n',
+        }))
+        load_archive(self.server, make_archive(7, overrides={
+            'trips.txt': ('trip_id,shape_id,block_id\n'
+                          'new,shape,30\nshared,shape,\nfallback,missing,50\n'),
+            'shapes.txt': ('shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n'
+                           'shape,45.817,15.9819,1\nshape,45.818,15.9829,2\n'),
+            'stops.txt': 'stop_id,stop_lat,stop_lon\na,45.817,15.9819\n',
+            'stop_times.txt': 'trip_id,stop_id,stop_sequence\nnew,a,1\n',
+            'calendar_dates.txt': 'service_id,date,exception_type\n',
+        }))
+        feed = make_feed('old', 'new', 'shared', 'fallback', 'unknown')
+        _, message = self.server.process_feed(feed)
+        state = json.loads(message.version2)
+        key = state['activeStaticKey']
+        vehicles = state['vehicles']
+        self.assertEqual(vehicles['blockIds'], ['10', '30', None, '50', None])
+        old, new, shared, fallback, unknown = vehicles['shapeIds']
+        self.assertNotEqual(old, new)
+        self.assertEqual(shared, new)
+        self.assertEqual(fallback, old)
+        self.assertIsNone(unknown)
+        small, status = self.server.handle_small_static_data_request(key)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(small)['routes']['ids'], [6, 7])
+        big, status = self.server.handle_big_static_data_request(key)
+        self.assertEqual(status, 200)
+        payload = json.loads(big)
+        shapes = payload['shapes']
+        stop_lats = list(accumulate(payload['stops']['latDeltas']))
+        for shape_id, expected_lat in ((old, 0), (new, 2000)):
+            index = shapes['ids'].index(shape_id)
+            self.assertEqual(shapes['compressedLats'][index][0], expected_lat)
+            first_stop = shapes['stopIndexDeltas'][index][0]
+            self.assertEqual(stop_lats[first_stop], expected_lat)
 
-                feed.header.timestamp = int(datetime.datetime(
-                    2000, 1, 1, tzinfo=datetime.timezone.utc).timestamp())
-                server.process_feed(feed)
-                self.assertIsNone(server.realtime_state.active_static_key)
+    def test_archive_without_shapes_can_update_trip_details(self):
+        load_archive(self.server, make_archive(6))
+        load_archive(self.server, make_archive(7, overrides={
+            'shapes.txt': None,
+            'trips.txt': 'trip_id,block_id\ntrip,007\nnew,008\n',
+        }))
+        _, message = self.server.process_feed(make_feed('trip', 'new'))
+        state = json.loads(message.version2)
+        vehicles = state['vehicles']
+        self.assertEqual(vehicles['blockIds'], ['007', '008'])
+        shape, unknown = vehicles['shapeIds']
+        self.assertIsNone(unknown)
+        geometry, status = self.server.handle_big_static_data_request(state['activeStaticKey'])
+        self.assertEqual(status, 200)
+        self.assertIn(shape, json.loads(geometry)['shapes']['ids'])
+
+    def test_equal_lines_share_geometry_only_if_their_stops_also_match(self):
+        for trip in ('a', 'b', 'c'):
+            stop = 'b' if trip == 'c' else 'a'
+            raw = make_archive(6, overrides={
+                'trips.txt': f'trip_id,shape_id\n{trip},shape\n',
+                'stop_times.txt': f'trip_id,stop_id,stop_sequence\n{trip},{stop},1\n',
+            })
+            load_archive(self.server, raw)
+        _, message = self.server.process_feed(make_feed('a', 'b', 'c'))
+        a, b, c = json.loads(message.version2)['vehicles']['shapeIds']
+        self.assertEqual(a, b)
+        self.assertNotEqual(b, c)
+
+    def test_union_expires_old_trips_and_preserves_previously_published_response(self):
+        for route in (1, 2, 3):
+            load_archive(self.server, make_archive(route, overrides={
+                'trips.txt': f'trip_id,shape_id\ntrip-{route},shape\n',
+                'calendar_dates.txt': None,
+            }))
+        feed = make_feed('trip-1', 'trip-2', 'trip-3', 'trip-4')
+        _, message = self.server.process_feed(feed)
+        state = json.loads(message.version2)
+        old_key = state['activeStaticKey']
+        self.assertEqual([bool(shape) for shape in state['vehicles']['shapeIds']],
+                         [True, True, True, False])
+        previous_response = self.server.handle_small_static_data_request(old_key)
+        load_archive(self.server, make_archive(4, overrides={
+            'trips.txt': 'trip_id,shape_id\ntrip-4,shape\n',
+        }))
+        _, message = self.server.process_feed(feed)
+        state = json.loads(message.version2)
+        self.assertNotEqual(old_key, state['activeStaticKey'])
+        self.assertEqual([bool(shape) for shape in state['vehicles']['shapeIds']],
+                         [False, True, True, True])
+        self.assertEqual(self.server.handle_small_static_data_request(old_key),
+                         previous_response)
+        for route in (5, 6):
+            load_archive(self.server, make_archive(route))
+        self.assertEqual(self.server.handle_small_static_data_request(old_key)[1], 404)
+
+    def test_fetcher_replays_the_same_archive_window_to_reconnecting_clients(self):
+        # Exercise the real history buffer without opening a listening socket.
+        with patch('threading.Thread.start'):
+            publisher = WebSocketSnapshotServer(0)
+        archives = [make_archive(route) for route in (1, 2, 3, 4)]
+        fetched_at = datetime.now(timezone.utc)
+        for raw in archives[:3] + [archives[0], archives[3]]:
+            snapshot = process_gtfs_static(raw, fetched_at)
+            publisher.update_static_snapshot(snapshot)
+            load_archive(self.server, raw)
+        # A ZIP with just a calendar cannot displace a usable schedule.
+        incomplete = make_archive(5, overrides={
+            'trips.txt': None, 'calendar.txt': 'start_date\n20260103\n',
+        })
+        publisher.update_static_snapshot(process_gtfs_static(incomplete, fetched_at))
+
+        reconnected = GtfsServer('ws://example.invalid')
+        for message in publisher.data['static-snapshot']:
+            reconnected._process_static_data(json.loads(message))
+        self.assertEqual(reconnected.active_static_snapshot.key,
+                         self.server.active_static_snapshot.key)
+        self.assertEqual(reconnected.active_static_snapshot.static_data.route_ids, [2, 3, 4])
 
     def test_same_zip_has_same_key_across_servers_and_gzip_headers(self):
         raw = make_archive(6)

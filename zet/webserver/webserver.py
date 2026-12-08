@@ -2,7 +2,6 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import groupby
 from typing import Optional
-from zoneinfo import ZoneInfo
 import argparse
 import asyncio
 import csv
@@ -160,27 +159,16 @@ class Vehicle:
     block_id: str | None = None
 
     @staticmethod
-    def from_parsed_vehicle(
-        vehicle: ParsedVehicle,
-        static_data: Optional['StaticData'],
-    ) -> 'Vehicle':
-        """Create a vehicle from a parsed vehicle.
-
-        The update() method must be called to add the first position."""
-        if static_data:
-            shape_id = static_data.trip_to_shape_id.get(vehicle.trip_id)
-        else:
-            shape_id = None
+    def from_parsed_vehicle(vehicle: ParsedVehicle) -> 'Vehicle':
+        """Start a track. update() supplies its position and schedule details."""
         return Vehicle(
             route_id=vehicle.route_id,
-            shape_id=shape_id,
+            shape_id=None,
             timestamp=vehicle.timestamp,
             lat=[],
             lon=[],
             vehicle_id=vehicle.vehicle_id,
-            trip_id=vehicle.trip_id,
-            block_id=(static_data.trip_to_block_id.get(vehicle.trip_id)
-                      if static_data else None))
+            trip_id=vehicle.trip_id)
 
     def update(self,
                vehicle: ParsedVehicle,
@@ -203,15 +191,13 @@ class Vehicle:
         self.direction_radians = self.compute_direction(self.lat, self.lon)
         self.vehicle_id = vehicle.vehicle_id
         self.trip_id = vehicle.trip_id
-        self.block_id = (static_data.trip_to_block_id.get(vehicle.trip_id)
-                         if static_data else None)
-
-        # If for any reason the static data for a given vehicle arrives after
-        # the realtime data, update the shape_id.
+        # A published shape ID is only valid for its snapshot.
         if static_data:
-            shape_id = static_data.trip_to_shape_id.get(vehicle.trip_id)
-            if shape_id is not None:
-                self.shape_id = shape_id
+            self.shape_id = static_data.trip_to_shape_id.get(vehicle.trip_id)
+            self.block_id = static_data.trip_to_block_id.get(vehicle.trip_id)
+        else:
+            self.shape_id = None
+            self.block_id = None
 
     @staticmethod
     def compute_direction(lat: list[float], lon: list[float]) -> float | None:
@@ -305,7 +291,7 @@ class RealtimeState:
             key = (vehicle.vehicle_id, vehicle.trip_id)
             v = self.vehicles.get(key)
             if v is None:
-                v = Vehicle.from_parsed_vehicle(vehicle, static_data)
+                v = Vehicle.from_parsed_vehicle(vehicle)
                 self.vehicles[key] = v
             v.update(vehicle, static_data, feed.timestamp, continuous_feed)
 
@@ -419,11 +405,9 @@ class StaticData:
     trip_to_shape_id: dict[TripId, ShapeId]
     shapes: dict[ShapeId, GtfsShape]
     route_ids: list[RouteId]
-    # TODO: Store and check ServiceId
-    calendar_dates: set[datetime.date]
     stops: dict[str, tuple[float, float]] = field(default_factory=dict)
     shape_stop_ids: dict[ShapeId, list[str]] = field(default_factory=dict)
-    trip_to_block_id: dict[TripId, str] = field(default_factory=dict)
+    trip_to_block_id: dict[TripId, str | None] = field(default_factory=dict)
 
     @staticmethod
     def from_gzipped_data(gzipped_data: bytes) -> 'StaticData':
@@ -435,23 +419,34 @@ class StaticData:
             trip_to_shape_id = {}
             trip_to_block_id = {}
             for row in _read_gtfs_rows(zip_file, 'trips.txt'):
-                trip_to_shape_id[row['trip_id']] = row['shape_id']
-                if row.get('block_id'):
-                    trip_to_block_id[row['trip_id']] = row['block_id']
+                trip_id = row['trip_id']
+                shape_id = row.get('shape_id')
+                block_id = row.get('block_id')
+                if shape_id:
+                    trip_to_shape_id[trip_id] = shape_id
+                trip_to_block_id[trip_id] = block_id or None
             shapes = StaticData._read_shapes(zip_file)
+            # Only drawable shapes enter the lookup. An older archive can
+            # still supply a route if the newer one omits its geometry.
+            drawable_shapes = {shape.id for shape in shapes.values() if len(shape.lats) >= 2}
+            drawable_trips = {trip: shape for trip, shape in trip_to_shape_id.items()
+                              if shape in drawable_shapes}
+            shape_stop_ids = (
+                StaticData._read_shape_stop_ids(zip_file, trip_to_shape_id, set(shapes))
+                if shapes else {})
             return StaticData(
-                trip_to_shape_id=trip_to_shape_id,
+                trip_to_shape_id=drawable_trips,
                 trip_to_block_id=trip_to_block_id,
                 shapes=shapes,
                 route_ids=StaticData._read_route_ids(zip_file),
-                calendar_dates=StaticData._read_calendar_dates(zip_file),
                 stops=StaticData._read_stops(zip_file),
-                shape_stop_ids=StaticData._read_shape_stop_ids(
-                    zip_file, trip_to_shape_id, set(shapes)),
+                shape_stop_ids=shape_stop_ids,
             )
 
     @staticmethod
     def _read_shapes(zip_file: zipfile.ZipFile) -> dict[ShapeId, GtfsShape]:
+        if 'shapes.txt' not in zip_file.namelist():
+            return {}
         # GTFS shape points need not arrive in shape_pt_sequence order.
         points: dict[ShapeId, list[tuple[int, float, float]]] = {}
         for row in _read_gtfs_rows(zip_file, 'shapes.txt'):
@@ -477,16 +472,6 @@ class StaticData:
             except ValueError:
                 logger.warning('Error parsing route_id: %s', row['route_id'])
         return route_ids
-
-    @staticmethod
-    def _read_calendar_dates(zip_file: zipfile.ZipFile) -> set[datetime.date]:
-        dates: set[datetime.date] = set()
-        for row in _read_gtfs_rows(zip_file, 'calendar_dates.txt'):
-            try:
-                dates.add(datetime.datetime.strptime(row['date'], '%Y%m%d').date())
-            except ValueError as e:
-                logger.error('Error parsing calendar_dates.txt: %s', e)
-        return dates
 
     @staticmethod
     def _read_stops(zip_file: zipfile.ZipFile) -> dict[str, tuple[float, float]]:
@@ -557,6 +542,39 @@ class StaticData:
                            len(ambiguous_shapes))
         return shape_stop_ids
 
+    @classmethod
+    def union(cls, archives: list['StaticData']) -> 'StaticData':
+        """Merge oldest to newest so each trip uses its latest available geometry."""
+        merged = cls(trip_to_shape_id={}, shapes={}, route_ids=[])
+        route_ids = set()
+        shape_versions = {}
+        for index, archive in enumerate(archives):
+            route_ids.update(archive.route_ids)
+            prefix = f'{index}:'
+            for stop_id, coords in archive.stops.items():
+                merged.stops[prefix + stop_id] = coords
+
+            # IDs are local to a ZIP. Share identical lines and platforms, but
+            # give changed versions separate IDs so older trips keep their path.
+            shape_ids = {}
+            for shape_id, shape in archive.shapes.items():
+                stops = archive.shape_stop_ids.get(shape_id, [])
+                platforms = tuple(archive.stops.get(stop) for stop in stops)
+                version = (shape_id, tuple(shape.lats), tuple(shape.lons), platforms)
+                merged_id = shape_versions.get(version)
+                if merged_id is None:
+                    merged_id = prefix + shape_id
+                    shape_versions[version] = merged_id
+                    merged.shapes[merged_id] = GtfsShape(merged_id, shape.lats, shape.lons)
+                    merged.shape_stop_ids[merged_id] = [prefix + stop for stop in stops]
+                shape_ids[shape_id] = merged_id
+
+            for trip, shape_id in archive.trip_to_shape_id.items():
+                merged.trip_to_shape_id[trip] = shape_ids[shape_id]
+            merged.trip_to_block_id.update(archive.trip_to_block_id)
+        merged.route_ids = sorted(route_ids)
+        return merged
+
     def big_to_json(self, ref: StaticReferenceSystem) -> dict:
         """Large data, loaded on demand."""
         # No need to export the trip_id to the client.
@@ -591,11 +609,22 @@ class StaticData:
 
 
 @dataclass
+class StaticResponse:
+    big: str
+    small: str
+
+
+@dataclass
 class StaticDataSnapshot:
     key: str
     static_data: StaticData
-    formatted_json_big: str
-    formatted_json_small: str
+    response: StaticResponse
+
+    @classmethod
+    def build(cls, key: str, data: StaticData) -> 'StaticDataSnapshot':
+        big = data.big_to_json(STATIC_REFERENCE_SYSTEM)
+        small = data.small_to_json()
+        return cls(key, data, StaticResponse(compact_json(big), compact_json(small)))
 
 
 def compact_json(json_data: dict | list) -> str:
@@ -622,7 +651,10 @@ class GtfsServer:
 
         self._send_time = 0
         self._send_lock = threading.Lock()
+        self.static_load_lock = threading.Lock()
         self.recent_static_snapshots: list[StaticDataSnapshot] = []
+        self.active_static_snapshot: StaticDataSnapshot | None = None
+        self.published_static_responses: dict[str, StaticResponse] = {}
         self.last_realtime_update: float = 0
         self.notifier = RateLimitedNotifier(cooldown=3600)
         self._feedback_timestamps: list[float] = []
@@ -646,16 +678,8 @@ class GtfsServer:
                 if random.random() < 0.1:
                     vehicle.timestamp -= random.randint(60, 900)
 
-        # Match the feed's date, including when replaying historical data.
-        feed_date = datetime.datetime.fromtimestamp(
-            feed.timestamp, ZoneInfo('Europe/Zagreb')).date()
         with self.update_lock:
-            active_static_snapshot = None
-            for snapshot in self.recent_static_snapshots[::-1]:
-                if feed_date in snapshot.static_data.calendar_dates:
-                    active_static_snapshot = snapshot
-                    break
-            self.realtime_state.update(feed, active_static_snapshot)
+            self.realtime_state.update(feed, self.active_static_snapshot)
             message = WsOutputMessageVariants.from_realtime_state(
                 self.realtime_state)
             self.latest_message = message
@@ -695,26 +719,32 @@ class GtfsServer:
             # Keep this stable across restarts for the cacheable static URLs.
             # A future response schema change must version the URL or key.
             key = hashlib.sha256(raw_data).hexdigest()[:32]
-            with self.update_lock:
-                if any(s.key == key for s in self.recent_static_snapshots):
+            # Serialize archive arrivals and publish only a fully built union.
+            with self.static_load_lock:
+                recent = self.recent_static_snapshots
+                if any(snapshot.key == key for snapshot in recent):
                     return
-            static_data = StaticData.from_zip_data(raw_data)
-            json_data_big = static_data.big_to_json(STATIC_REFERENCE_SYSTEM)
-            json_data_small = static_data.small_to_json()
-            snapshot = StaticDataSnapshot(
-                key=key,
-                static_data=static_data,
-                formatted_json_big=compact_json(json_data_big),
-                formatted_json_small=compact_json(json_data_small),
-            )
-            with self.update_lock:
-                # Another caller may have loaded the same archive meanwhile.
-                if any(s.key == key for s in self.recent_static_snapshots):
-                    return
-                self.recent_static_snapshots.append(snapshot)
-                while (len(self.recent_static_snapshots) >
-                       self.MAX_RECENT_STATIC_SNAPSHOTS):
-                    self.recent_static_snapshots.pop(0)
+                archive_data = StaticData.from_zip_data(raw_data)
+                archive = StaticDataSnapshot.build(key, archive_data)
+                limit = self.MAX_RECENT_STATIC_SNAPSHOTS
+                recent = (recent + [archive])[-limit:]
+                published = archive
+                if len(recent) > 1:
+                    # An immutable cache key must identify every input in order.
+                    keys = '.'.join(snapshot.key for snapshot in recent)
+                    union_key = hashlib.sha256(keys.encode('ascii')).hexdigest()[:32]
+                    union = StaticData.union([snapshot.static_data for snapshot in recent])
+                    published = StaticDataSnapshot.build(union_key, union)
+
+                with self.update_lock:
+                    self.recent_static_snapshots = recent
+                    self.active_static_snapshot = published
+                    # In-flight clients may still request a previous key.
+                    # Only their serialized responses need to outlive the union.
+                    history = self.published_static_responses
+                    history[published.key] = published.response
+                    if len(history) > limit:
+                        del history[next(iter(history))]
         except Exception as e:
             logger.error(f"Error processing static data: {e}")
 
@@ -806,17 +836,27 @@ class GtfsServer:
                 self._notify_news_status()
             time.sleep(NEWS_FETCH_INTERVAL_SECONDS)
 
+    def _static_response(self, key: str) -> StaticResponse | None:
+        with self.update_lock:
+            response = self.published_static_responses.get(key)
+            if response is not None:
+                return response
+            for archive in self.recent_static_snapshots:
+                if archive.key == key:
+                    return archive.response
+        return None
+
     def handle_big_static_data_request(self, key: str) -> tuple[str, int]:
-        for snapshot in self.recent_static_snapshots:
-            if snapshot.key == key:
-                return snapshot.formatted_json_big, 200
-        return "Static data not found", 404
+        response = self._static_response(key)
+        if response is None:
+            return "Static data not found", 404
+        return response.big, 200
 
     def handle_small_static_data_request(self, key: str) -> tuple[str, int]:
-        for snapshot in self.recent_static_snapshots:
-            if snapshot.key == key:
-                return snapshot.formatted_json_small, 200
-        return "Static data not found", 404
+        response = self._static_response(key)
+        if response is None:
+            return "Static data not found", 404
+        return response.small, 200
 
 
 gtfs_server: GtfsServer | None = None
