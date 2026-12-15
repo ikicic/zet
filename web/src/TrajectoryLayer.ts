@@ -1,3 +1,4 @@
+import { createLayerProgram, requireGLResource } from "./GraphicsDiagnostics";
 import maplibregl from "maplibre-gl";
 import { RouteId, Vehicle, Shape } from "./Data";
 import { getMapDpr } from "./url";
@@ -143,21 +144,6 @@ function wedgeTriangle(
   };
 }
 
-function createShader(gl: GL, type: number, source: string): WebGLShader {
-  const shader = gl.createShader(type);
-  if (!shader) {
-    throw new Error("Failed to create trajectory shader");
-  }
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    const error = gl.getShaderInfoLog(shader) || "unknown shader error";
-    gl.deleteShader(shader);
-    throw new Error(error);
-  }
-  return shader;
-}
-
 function createProgram(gl: GL): WebGLProgram {
   const webgl2 =
     typeof WebGL2RenderingContext !== "undefined" &&
@@ -176,23 +162,7 @@ function createProgram(gl: GL): WebGLProgram {
         "precision mediump float",
       )
     : FRAGMENT_SHADER_SOURCE;
-  const vertexShader = createShader(gl, gl.VERTEX_SHADER, vertexSource);
-  const fragmentShader = createShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
-  const program = gl.createProgram();
-  if (!program) {
-    throw new Error("Failed to create trajectory shader program");
-  }
-  gl.attachShader(program, vertexShader);
-  gl.attachShader(program, fragmentShader);
-  gl.linkProgram(program);
-  gl.deleteShader(vertexShader);
-  gl.deleteShader(fragmentShader);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    const error = gl.getProgramInfoLog(program) || "unknown program error";
-    gl.deleteProgram(program);
-    throw new Error(error);
-  }
-  return program;
+  return createLayerProgram(gl, "trajectory", vertexSource, fragmentSource);
 }
 
 function dedupeTrailPoints(points: Point[], minDist: number): Point[] {
@@ -428,7 +398,7 @@ export class TrajectoryLayer implements maplibregl.CustomLayerInterface {
     this.map = map;
     this.gl = gl;
     this.program = createProgram(gl);
-    this.buffer = gl.createBuffer();
+    this.buffer = requireGLResource(gl, gl.createBuffer(), "trajectory buffer");
     this.stopRenderer = new StopRenderer(gl);
 
     this.aPos0 = gl.getAttribLocation(this.program, "a_pos0");

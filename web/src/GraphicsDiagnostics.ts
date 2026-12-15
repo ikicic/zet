@@ -14,6 +14,88 @@ export const MAP_CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
   desynchronized: false,
 };
 
+export class CanvasContextError extends Error {}
+
+export function requireCanvas2D(
+  canvas: HTMLCanvasElement,
+  label: string,
+  settings?: CanvasRenderingContext2DSettings,
+): CanvasRenderingContext2D {
+  const context = canvas.getContext("2d", settings);
+  if (!context)
+    throw new CanvasContextError(`Could not create 2D context for ${label}`);
+  return context;
+}
+
+class GraphicsInitializationError extends Error {
+  readonly contextLost: boolean;
+
+  constructor(gl: GL, message: string) {
+    super(message);
+    this.contextLost = gl.isContextLost();
+  }
+}
+
+export function requireGLResource<T>(
+  gl: GL,
+  resource: T | null,
+  label: string,
+): T {
+  if (resource === null) {
+    throw new GraphicsInitializationError(gl, `Could not allocate ${label}`);
+  }
+  return resource;
+}
+
+export function createLayerProgram(
+  gl: GL,
+  layer: string,
+  vertexSource: string,
+  fragmentSource: string,
+  attributes: string[] = [],
+): WebGLProgram {
+  const shaders: WebGLShader[] = [];
+  let program: WebGLProgram | null = null;
+  try {
+    for (const [type, source, stage] of [
+      [gl.VERTEX_SHADER, vertexSource, "vertex"],
+      [gl.FRAGMENT_SHADER, fragmentSource, "fragment"],
+    ] as const) {
+      const label = `${layer} ${stage} shader`;
+      const shader = requireGLResource(gl, gl.createShader(type), label);
+      shaders.push(shader);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(shader);
+        throw new GraphicsInitializationError(
+          gl,
+          `Could not compile ${label}: ${log || "no compiler log"}`,
+        );
+      }
+    }
+    program = requireGLResource(gl, gl.createProgram(), `${layer} program`);
+    for (const shader of shaders) gl.attachShader(program, shader);
+    for (const [index, name] of attributes.entries()) {
+      gl.bindAttribLocation(program, index, name);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const log = gl.getProgramInfoLog(program);
+      throw new GraphicsInitializationError(
+        gl,
+        `Could not link ${layer} program: ${log || "no linker log"}`,
+      );
+    }
+    return program;
+  } catch (error) {
+    if (program) gl.deleteProgram(program);
+    throw error;
+  } finally {
+    for (const shader of shaders) gl.deleteShader(shader);
+  }
+}
+
 function parseErrorMessage(message: string) {
   // MapLibre encodes context creation details as JSON in Error.message.
   try {
@@ -36,6 +118,10 @@ export function describeError(error: unknown) {
   return {
     name,
     message: parseErrorMessage(message),
+    contextLost:
+      error instanceof GraphicsInitializationError
+        ? error.contextLost
+        : undefined,
     stack: stack
       ?.slice(0, 4000)
       .split("\n")

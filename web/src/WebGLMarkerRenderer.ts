@@ -1,3 +1,8 @@
+import {
+  createLayerProgram,
+  requireCanvas2D,
+  requireGLResource,
+} from "./GraphicsDiagnostics";
 // Instanced vehicle marker renderer as a MapLibre custom layer.
 // Draws sprites from a MarkerAtlas texture on the map's WebGL canvas.
 
@@ -109,18 +114,6 @@ const BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
 // offsets for the final record of an exact-fit ARRAY_BUFFER allocation.
 const BUFFER_PADDING_FLOATS = 16; // 64 bytes
 
-function compileShader(gl: GL, type: number, source: string): WebGLShader {
-  const shader = gl.createShader(type)!;
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(shader);
-    gl.deleteShader(shader);
-    throw new Error(`Shader compile error: ${log}`);
-  }
-  return shader;
-}
-
 function createProgram(
   gl: GL,
   fallbackPrecision: "highp" | "mediump" | null,
@@ -131,24 +124,13 @@ function createProgram(
   const fragmentSource = fallbackPrecision
     ? FALLBACK_FRAGMENT_SHADER.replace(/TEX_PRECISION/g, fallbackPrecision)
     : FRAGMENT_SHADER;
-  const vs = compileShader(gl, gl.VERTEX_SHADER, vertexSource);
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
-  const program = gl.createProgram()!;
-  gl.attachShader(program, vs);
-  gl.attachShader(program, fs);
-  if (fallbackPrecision) {
-    gl.bindAttribLocation(program, 0, "a_position");
-    gl.bindAttribLocation(program, 1, "a_texCoord");
-    gl.bindAttribLocation(program, 2, "a_color");
-  }
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    const log = gl.getProgramInfoLog(program);
-    throw new Error(`Program link error: ${log}`);
-  }
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  return program;
+  return createLayerProgram(
+    gl,
+    "marker",
+    vertexSource,
+    fragmentSource,
+    fallbackPrecision ? ["a_position", "a_texCoord", "a_color"] : [],
+  );
 }
 
 export class WebGLMarkerRenderer implements maplibregl.CustomLayerInterface {
@@ -282,12 +264,24 @@ export class WebGLMarkerRenderer implements maplibregl.CustomLayerInterface {
     this.uAtlasSize = gl.getUniformLocation(program, "u_atlasSize");
     this.uAtlas = gl.getUniformLocation(program, "u_atlas");
 
-    this.instanceBuffer = gl.createBuffer();
-    this.atlasTexture = gl.createTexture();
+    this.instanceBuffer = requireGLResource(
+      gl,
+      gl.createBuffer(),
+      "marker instance buffer",
+    );
+    this.atlasTexture = requireGLResource(
+      gl,
+      gl.createTexture(),
+      "marker atlas texture",
+    );
     if (!this.gl2) return;
     const gl2 = this.gl2;
 
-    this.quadBuffer = gl.createBuffer();
+    this.quadBuffer = requireGLResource(
+      gl,
+      gl.createBuffer(),
+      "marker quad buffer",
+    );
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
     gl.bufferData(
       gl.ARRAY_BUFFER,
@@ -295,7 +289,7 @@ export class WebGLMarkerRenderer implements maplibregl.CustomLayerInterface {
       gl.STATIC_DRAW,
     );
 
-    this.vao = gl2.createVertexArray();
+    this.vao = requireGLResource(gl, gl2.createVertexArray(), "marker vao");
     gl2.bindVertexArray(this.vao);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
@@ -549,9 +543,8 @@ export class WebGLMarkerRenderer implements maplibregl.CustomLayerInterface {
         this.maxAtlasSize / Math.max(atlas.canvas.width, atlas.canvas.height);
       canvas.width = Math.max(1, Math.floor(atlas.canvas.width * scale));
       canvas.height = Math.max(1, Math.floor(atlas.canvas.height * scale));
-      canvas
-        .getContext("2d")!
-        .drawImage(atlas.canvas, 0, 0, canvas.width, canvas.height);
+      const ctx = requireCanvas2D(canvas, "WebGL1 marker atlas scaling");
+      ctx.drawImage(atlas.canvas, 0, 0, canvas.width, canvas.height);
       gl.texImage2D(
         gl.TEXTURE_2D,
         0,

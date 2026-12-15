@@ -1,5 +1,7 @@
 // The marker image cache.
 
+import { requireCanvas2D } from "./GraphicsDiagnostics";
+
 type MarkerKey = string;
 
 // A class used for the click event, to determine whether a marker is opaque
@@ -104,7 +106,9 @@ function renderMarker(
   // Center of the drawing area on the canvas.
   const cx = canvas.width / 2;
   const cy = canvas.height / 2;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  const ctx = requireCanvas2D(canvas, "marker image", {
+    willReadFrequently: true,
+  });
 
   const TRAM_COLOR = "hsl(207, 90%, 54%)";
   const HIGHLIGHTED_TRAM_COLOR = "hsl(7, 89.80%, 53.90%)";

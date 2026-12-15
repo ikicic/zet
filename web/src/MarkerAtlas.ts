@@ -8,6 +8,8 @@
 //
 // The atlas is a single canvas that can be uploaded to a WebGL texture.
 
+import { requireCanvas2D } from "./GraphicsDiagnostics";
+
 // --- Math helpers ---
 
 function normalizeAngle(angle: number): number {
@@ -152,7 +154,7 @@ function computeLabelSlotSize(dpr: number): LabelSlotSize {
   const shadowBlur = 2 * dpr;
 
   const tmpCanvas = document.createElement("canvas");
-  const tmpCtx = tmpCanvas.getContext("2d")!;
+  const tmpCtx = requireCanvas2D(tmpCanvas, "marker label measurement");
   tmpCtx.font = `bold ${fontSize}px Arial`;
   tmpCtx.textAlign = "center";
   tmpCtx.textBaseline = "middle";
@@ -486,7 +488,7 @@ export class MarkerAtlas {
     this.canvas = document.createElement("canvas");
     this.canvas.width = atlasWidth;
     this.canvas.height = atlasHeight;
-    this.ctx = this.canvas.getContext("2d")!;
+    this.ctx = requireCanvas2D(this.canvas, "marker atlas");
 
     // Pre-measure label slot size from "999" + leeway.
     this.labelSlot = computeLabelSlotSize(dpr);
@@ -841,7 +843,7 @@ export class MarkerAtlas {
       Math.max(...pending.map((item) => item.fullW)) + 2 * scratchPadding;
     scratch.height =
       Math.max(...pending.map((item) => item.fullH)) + 2 * scratchPadding;
-    const scratchCtx = scratch.getContext("2d")!;
+    const scratchCtx = requireCanvas2D(scratch, "marker sprite rendering");
 
     // Render each base sprite, then register entries for every variant
     // (the base itself plus its mirror images) by reusing the base's
@@ -1086,7 +1088,7 @@ export function openAtlasDebugOverlay(atlas: MarkerAtlas) {
     `height:${atlas.canvas.height / atlas.dpr}px;`;
   viewport.appendChild(liveCanvas);
 
-  const liveCtx = liveCanvas.getContext("2d")!;
+  const liveCtx = requireCanvas2D(liveCanvas, "marker atlas preview");
   const refresh = () => {
     if (
       liveCanvas.width !== atlas.canvas.width ||

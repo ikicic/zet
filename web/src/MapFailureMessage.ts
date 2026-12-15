@@ -58,6 +58,7 @@ export function formatMapFailureMessage(failure: MapFailure): string {
     const errorSummary = (error: MapFailure["error"] | undefined) =>
       error && {
         name: shorten(error.name, limit),
+        contextLost: error.contextLost,
         message: shorten(error.message, limit),
       };
     const probeSummary = (probe: ContextProbe | undefined) =>

@@ -317,6 +317,41 @@ async function browserTests() {
       },
     );
   });
+  test("A failed layer link releases the program and both shaders", () => {
+    const gl = document.createElement("canvas").getContext("webgl");
+    let program;
+    const shaders = [];
+    const linkProgram = gl.linkProgram.bind(gl);
+    gl.linkProgram = (target) => {
+      program = target;
+      shaders.push(...gl.getAttachedShaders(target));
+      linkProgram(target);
+    };
+    // The fragment shader reads a varying the vertex shader never writes.
+    let failure;
+    try {
+      api.createLayerProgram(
+        gl,
+        "marker",
+        "void main() { gl_Position = vec4(0.0); }",
+        "varying mediump vec4 color; void main() { gl_FragColor = color; }",
+      );
+    } catch (error) {
+      failure = error;
+    }
+    check(
+      failure?.message.includes("Could not link marker program") &&
+        failure.contextLost === false,
+      "Wrong layer link diagnosis",
+    );
+    check(
+      shaders.length === 2 &&
+        !gl.isProgram(program) &&
+        shaders.every((shader) => !gl.isShader(shader)),
+      "Failed program leaked resources",
+    );
+    gl.getExtension("WEBGL_lose_context").loseContext();
+  });
   test("Shader compiler failure is distinct from context creation", () => {
     const proto = WebGL2RenderingContext.prototype;
     const getShaderParameter = proto.getShaderParameter;

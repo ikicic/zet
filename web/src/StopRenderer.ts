@@ -1,3 +1,4 @@
+import { createLayerProgram, requireGLResource } from "./GraphicsDiagnostics";
 import type maplibregl from "maplibre-gl";
 import type { Stops } from "./Data";
 
@@ -40,18 +41,6 @@ void main() {
 }
 `;
 
-function compileShader(gl: GL, type: number, source: string) {
-  const shader = gl.createShader(type)!;
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(shader);
-    gl.deleteShader(shader);
-    throw new Error(`Stop shader compilation failed: ${log}`);
-  }
-  return shader;
-}
-
 /** Instanced squares on WebGL2, expanded triangle batches on WebGL1. */
 export class StopRenderer {
   private program: WebGLProgram;
@@ -90,32 +79,30 @@ export class StopRenderer {
         .replace("out vec4 fragColor;", "")
         .replace("fragColor =", "gl_FragColor =");
     }
-    const vertex = compileShader(gl, gl.VERTEX_SHADER, vertexSource);
-    const fragment = compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
-    this.program = gl.createProgram()!;
-    gl.attachShader(this.program, vertex);
-    gl.attachShader(this.program, fragment);
-    if (!this.gl2) {
-      gl.bindAttribLocation(this.program, 0, "a_corner");
-      gl.bindAttribLocation(this.program, 1, "a_center");
-    }
-    gl.linkProgram(this.program);
-    gl.deleteShader(vertex);
-    gl.deleteShader(fragment);
-    if (!gl.getProgramParameter(this.program, gl.LINK_STATUS)) {
-      const log = gl.getProgramInfoLog(this.program);
-      gl.deleteProgram(this.program);
-      throw new Error(`Stop shader linking failed: ${log}`);
-    }
+    this.program = createLayerProgram(
+      gl,
+      "stop",
+      vertexSource,
+      fragmentSource,
+      this.gl2 ? [] : ["a_corner", "a_center"],
+    );
     this.uViewport = gl.getUniformLocation(this.program, "u_viewport");
     this.uExtent = gl.getUniformLocation(this.program, "u_extent");
     this.uRadii = gl.getUniformLocation(this.program, "u_radii");
 
-    this.centerBuffer = gl.createBuffer()!;
+    this.centerBuffer = requireGLResource(
+      gl,
+      gl.createBuffer(),
+      "stop center buffer",
+    );
     if (!this.gl2) return;
     const gl2 = this.gl2;
-    this.vao = gl2.createVertexArray()!;
-    this.quadBuffer = gl.createBuffer()!;
+    this.vao = requireGLResource(gl, gl2.createVertexArray(), "stop vao");
+    this.quadBuffer = requireGLResource(
+      gl,
+      gl.createBuffer(),
+      "stop quad buffer",
+    );
     gl2.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
     gl.bufferData(

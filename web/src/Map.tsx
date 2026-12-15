@@ -29,6 +29,7 @@ import {
   diagnoseMapFailure,
   MAP_CONTEXT_ATTRIBUTES,
   MapFailure,
+  requireCanvas2D,
 } from "./GraphicsDiagnostics";
 import { VehicleLayer } from "./VehicleLayer";
 import { findSelectedVehicle } from "./VehicleDetails";
@@ -531,9 +532,7 @@ export function Map() {
         const canvas = document.createElement("canvas");
         canvas.width = SIZE;
         canvas.height = SIZE;
-        const ctx = canvas.getContext("2d");
-        if (!ctx)
-          throw new Error("Could not create collision marker canvas context");
+        const ctx = requireCanvas2D(canvas, "collision marker");
         ctx.fillStyle = "red";
         ctx.fillRect(0, 0, SIZE, SIZE);
         map.addImage("ghost-marker", ctx.getImageData(0, 0, SIZE, SIZE));
