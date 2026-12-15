@@ -1,10 +1,11 @@
-import { useEffect } from "react";
+import type { ComponentChildren, JSX } from "preact";
+import { useLayoutEffect } from "preact/hooks";
 import "./Overlay.css";
 
 interface OverlayProps {
   onClose: () => void;
-  children: React.ReactNode;
-  onBackgroundClick?: (e: React.MouseEvent) => void;
+  children: ComponentChildren;
+  onBackgroundClick?: (e: JSX.TargetedMouseEvent<HTMLDivElement>) => void;
   verticalPosition?: "middle" | "bottom";
   className?: string;
   showCloseButton?: boolean;
@@ -18,7 +19,7 @@ export function Overlay({
   className = "",
   showCloseButton = true,
 }: OverlayProps) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onClose();
@@ -28,7 +29,7 @@ export function Overlay({
     return () => document.removeEventListener("keydown", handleEscape);
   }, [onClose]);
 
-  const handleBackgroundClick = (e: React.MouseEvent) => {
+  const handleBackgroundClick = (e: JSX.TargetedMouseEvent<HTMLDivElement>) => {
     if (e.target === e.currentTarget && onBackgroundClick) {
       onBackgroundClick(e);
     } else if (e.target === e.currentTarget) {

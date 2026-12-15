@@ -1,14 +1,15 @@
-// Real React commits with a controlled clock: no wall-clock waits for retry delays.
+// Real Preact commits with a controlled clock: no wall-clock waits for retry delays.
 module.exports = async function retryTests() {
   const {
-    React,
+    act,
+    createElement,
+    useEffect,
     createRoot,
     useAsyncData,
     fetchJson,
     isRetryableFetchError,
     decompressBigStaticData,
   } = window.selectionModules;
-  const { act, createElement, useEffect, StrictMode } = React;
   const check = (condition, message) => {
     if (!condition) throw new Error(message);
   };
@@ -40,7 +41,6 @@ module.exports = async function retryTests() {
     calls++;
     return behavior();
   };
-  window.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -61,13 +61,7 @@ module.exports = async function retryTests() {
   }
   const show = (resourceKey, vehicle = "a", load = loader) =>
     act(async () => {
-      root.render(
-        createElement(
-          StrictMode,
-          null,
-          createElement(Resource, { resourceKey, vehicle, load }),
-        ),
-      );
+      root.render(createElement(Resource, { resourceKey, vehicle, load }));
     });
   const advance = async (milliseconds) => {
     const end = now + milliseconds;
@@ -87,10 +81,7 @@ module.exports = async function retryTests() {
       throw new TypeError("offline");
     };
     await show("network");
-    check(
-      calls === 1 && resource.loading,
-      "StrictMode duplicated the first attempt",
-    );
+    check(calls === 1 && resource.loading, "Duplicated the first attempt");
     await show("network", "b");
     await advance(2999);
     check(calls === 1, "Switching vehicles or the timer retried too soon");
@@ -243,7 +234,6 @@ module.exports = async function retryTests() {
     window.clearTimeout = original.clearTimeout;
     Date.now = original.now;
     window.fetch = original.fetch;
-    window.IS_REACT_ACT_ENVIRONMENT = false;
     container.remove();
     check(calls === before, "Unmounted resource continued retrying");
   }

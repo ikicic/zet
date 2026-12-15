@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState } from "preact/hooks";
 import {
   MAX_DESCRIPTION_LENGTH,
   MAX_PREFILLED_LENGTH,
@@ -94,7 +94,7 @@ export function FeedbackForm({
             className="feedback-textarea"
             placeholder="Je li karta prije radila? Što ste radili neposredno prije greške?"
             value={description}
-            onChange={(e) => setDescription(e.target.value)}
+            onInput={(e) => setDescription(e.currentTarget.value)}
             maxLength={MAX_DESCRIPTION_LENGTH}
             disabled={submitting}
           />
@@ -105,7 +105,7 @@ export function FeedbackForm({
         aria-label="Poruka"
         placeholder={isMapError ? "Tehnički podaci" : "Vaša poruka..."}
         value={message}
-        onChange={(e) => setMessage(e.target.value)}
+        onInput={(e) => setMessage(e.currentTarget.value)}
         maxLength={isMapError ? MAX_PREFILLED_LENGTH : maxMessageLength}
         disabled={submitting}
       />
@@ -115,7 +115,7 @@ export function FeedbackForm({
         aria-label="E-mail (da Vam se po potrebi mogu javiti)"
         placeholder="E-mail (da Vam se po potrebi mogu javiti)"
         value={email}
-        onChange={(e) => setEmail(e.target.value)}
+        onInput={(e) => setEmail(e.currentTarget.value)}
         maxLength={100}
         disabled={submitting}
       />

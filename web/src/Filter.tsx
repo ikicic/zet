@@ -1,5 +1,5 @@
-import { useEffect, useRef, useCallback } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { useEffect, useRef, useCallback } from "preact/hooks";
+import { createRoot } from "preact/compat/client";
 import { RouteId, SmallStaticData } from "./Data";
 import { Overlay } from "./Overlay";
 import "./Filter.css";
@@ -237,7 +237,7 @@ function FilterControlView({
           className="switch"
           checked={checked}
           onChange={(e) => {
-            const enabled = e.target.checked;
+            const enabled = e.currentTarget.checked;
             onToggleFilter(enabled);
           }}
         />
@@ -262,7 +262,7 @@ function FilterControlView({
 export class FilterControl {
   private onShowFilter: () => void;
   private onToggleFilter: (enabled: boolean) => void;
-  private reactRoot: Root | null;
+  private root: ReturnType<typeof createRoot> | null;
   private initialState: FilterState;
 
   constructor({
@@ -276,14 +276,14 @@ export class FilterControl {
   }) {
     this.onShowFilter = onShowFilter;
     this.onToggleFilter = onToggleFilter;
-    this.reactRoot = null;
+    this.root = null;
     this.initialState = initialState;
   }
 
   onAdd() {
     const outerContainer = document.createElement("div");
     outerContainer.className = "maplibregl-ctrl filter-ctrl";
-    this.reactRoot = createRoot(outerContainer);
+    this.root = createRoot(outerContainer);
 
     this.renderView(this.initialState, /* filterHidesAllVehicles */ false);
 
@@ -291,8 +291,8 @@ export class FilterControl {
   }
 
   onRemove() {
-    this.reactRoot?.unmount();
-    this.reactRoot = null;
+    this.root?.unmount();
+    this.root = null;
   }
 
   updateState(state: FilterState, filterHidesAllVehicles: boolean) {
@@ -300,10 +300,10 @@ export class FilterControl {
   }
 
   private renderView(state: FilterState, filterHidesAllVehicles: boolean) {
-    if (!this.reactRoot) {
+    if (!this.root) {
       return;
     }
-    this.reactRoot.render(
+    this.root.render(
       <FilterControlView
         checked={state.enabled}
         selectionSize={state.selection.size}

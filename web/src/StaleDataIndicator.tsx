@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import "./StaleDataIndicator.css";
 import { formatDuration } from "./formatDuration";
 
@@ -38,7 +38,7 @@ export function StaleDataIndicator({
     return () => clearInterval(interval);
   }, [lastUpdateTime, messageVisible]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!showMessage) return;
     const handleMouseDown = (e: MouseEvent) => {
       if (

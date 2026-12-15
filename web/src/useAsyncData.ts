@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "preact/hooks";
 
 type Loader<T> = (key: string) => Promise<T>;
 const RETRY_DELAYS_MS = [3000, 6000];

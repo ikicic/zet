@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { Overlay } from "./Overlay";
 import { FeedbackForm } from "./Feedback";
 
@@ -6,7 +7,7 @@ const infoIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="
   <path d="M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0m5-3a1 1 0 1 0 2 0 1 1 0 1 0-2 0m0 3a1 1 0 1 1 2 0v3a1 1 0 1 1-2 0"/>
 </svg>`;
 
-function ExternalLink(props: { href: string; children: React.ReactNode }) {
+function ExternalLink(props: { href: string; children: ComponentChildren }) {
   return (
     <a
       href={props.href}

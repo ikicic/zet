@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState } from "preact/hooks";
 import type maplibregl from "maplibre-gl";
 import "./PerfOverlay.css";
 

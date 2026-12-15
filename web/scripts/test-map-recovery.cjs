@@ -1,6 +1,5 @@
 module.exports = async function recoveryTests() {
-  const { load, React, createRoot } = window.recoveryModules;
-  const { act, createElement } = React;
+  const { load, act, createElement, createRoot } = window.recoveryModules;
   const { formatMapFailureMessage } = load("./MapFailureMessage");
   const check = (condition, message) => {
     if (!condition) throw new Error(message);

@@ -433,25 +433,24 @@ async function main() {
           module: ts.ModuleKind.CommonJS,
           target: ts.ScriptTarget.ES2017,
           jsx: ts.JsxEmit.ReactJSX,
+          jsxImportSource: "preact",
         },
       }).outputText;
       return `${JSON.stringify(`./${name}`)}: function(exports, require) { ${compiled} }`;
     })
     .join(",\n");
   const maplibre = fs.readFileSync(require.resolve("maplibre-gl"));
-  const reactModules = [
-    ["react", "react", "react.development.js"],
-    ["react/jsx-runtime", "react", "react-jsx-runtime.development.js"],
-    ["react-dom", "react-dom", "react-dom.development.js"],
-    ["react-dom/client", "react-dom", "react-dom-client.development.js"],
-    ["scheduler", "scheduler", "scheduler.development.js"],
+  const preactModules = [
+    "preact",
+    "preact/hooks",
+    "preact/jsx-runtime",
+    "preact/compat",
+    "preact/compat/client",
+    "preact/test-utils",
   ]
-    .map(([name, pkg, file]) => {
-      const source = fs.readFileSync(
-        path.join(path.dirname(require.resolve(pkg)), "cjs", file),
-        "utf8",
-      );
-      return `${JSON.stringify(name)}: function(exports, require) { const process = {env: {NODE_ENV: 'development'}}; ${source} }`;
+    .map((name) => {
+      const source = fs.readFileSync(require.resolve(name), "utf8");
+      return `${JSON.stringify(name)}: function(exports, require) { ${source}\n }`;
     })
     .join(",\n");
   const maplibreCss = fs.readFileSync(
@@ -469,7 +468,7 @@ async function main() {
     window.__DEV__ = false;
     window.diagnostics = {};
     (function(exports) { ${outputText} })(window.diagnostics);
-    const modules = { ${markerModules}, ${reactModules} }, cache = {};
+    const modules = { ${markerModules}, ${preactModules} }, cache = {};
     function load(name) {
       if (name === 'maplibre-gl') return window.maplibregl;
       if (name.endsWith('.css')) return {};
@@ -481,14 +480,24 @@ async function main() {
     window.atlasRouteLabels = ${JSON.stringify(atlasRouteLabels)};
     window.runAtlasTests = ${atlasTests.toString()};
     window.runMarkerTests = ${markerTests.toString()};
-    window.selectionModules = {React: load('react'), ...load('react-dom/client'), ...load('./useAsyncData'), ...load('./fetchJson'), ...load('./Data')};
+    const {act} = load('preact/test-utils');
+    const ui = {
+      ...load('preact'), ...load('preact/hooks'), ...load('preact/compat/client'),
+      async act(callback) {
+        await act(callback);
+        // Effects start async loaders when act finishes. Drain their promise
+        // chains and flush the resulting renders before checking the UI.
+        await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+      }
+    };
+    window.selectionModules = {...ui, ...load('./useAsyncData'), ...load('./fetchJson'), ...load('./Data')};
     window.runSelectionTests = ${selectionTests.toString()};
     window.runRetryTests = ${retryTests.toString()};
     window.vehicleDetailsModules = {...load('./VehicleDetails'), ...load('./Data'), ...load('./VehicleDelayTooltip'), ...load('./VehicleDelay'), ...load('./formatDuration')};
     window.runVehicleDetailsTests = ${vehicleDetailsTests.toString()};
     window.appUpdateModules = load('./AppUpdates');
     window.runAppUpdateTests = ${appUpdateTests.toString()};
-    window.recoveryModules = {load, React: load('react'), ...load('react-dom/client')};
+    window.recoveryModules = {load, ...ui};
     window.runRecoveryTests = ${recoveryTests.toString()};
     (${browserTests.toString()})().catch(error => {
       const describe = error => error.stack + (error.errors ? '\\n' + error.errors.map(describe).join('\\n') : '');

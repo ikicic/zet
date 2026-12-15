@@ -1,8 +1,7 @@
-// Exercise lazy route loading with real React effects and automatic batching.
+// Exercise lazy route loading with real Preact effects.
 module.exports = async function selectionTests() {
-  const { React, createRoot, useAsyncData } = window.selectionModules;
-  const { act, createElement, useEffect, StrictMode } = React;
-  window.IS_REACT_ACT_ENVIRONMENT = true;
+  const { act, createElement, useEffect, createRoot, useAsyncData } =
+    window.selectionModules;
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -40,13 +39,7 @@ module.exports = async function selectionTests() {
   }
   const select = (id, version) =>
     act(async () => {
-      root.render(
-        createElement(
-          StrictMode,
-          null,
-          createElement(Selection, { id, version }),
-        ),
-      );
+      root.render(createElement(Selection, { id, version }));
     });
   const finish = (key, value = data) =>
     act(async () => {
@@ -145,7 +138,6 @@ module.exports = async function selectionTests() {
   } finally {
     await act(async () => root.unmount());
     container.remove();
-    window.IS_REACT_ACT_ENVIRONMENT = false;
   }
   const lastChangeCount = changes.length;
   await finish("unmount");
@@ -155,7 +147,6 @@ module.exports = async function selectionTests() {
   );
 
   // The same hook also handles non-route data and keys, without map dependencies.
-  window.IS_REACT_ACT_ENVIRONMENT = true;
   const resourceContainer = document.createElement("div");
   document.body.appendChild(resourceContainer);
   const resourceRoot = createRoot(resourceContainer);
@@ -178,19 +169,13 @@ module.exports = async function selectionTests() {
   }
   const show = (resourceKey, loader) =>
     act(async () => {
-      resourceRoot.render(
-        createElement(
-          StrictMode,
-          null,
-          createElement(Resource, { resourceKey, loader }),
-        ),
-      );
+      resourceRoot.render(createElement(Resource, { resourceKey, loader }));
     });
   try {
     await show("", textLoader);
     check(
       resource.data === "text:" && !resource.loading && textLoads === 1,
-      "Empty-string keys or StrictMode request reuse failed",
+      "Empty-string key failed",
     );
     await show(null, textLoader);
     check(
@@ -247,10 +232,9 @@ module.exports = async function selectionTests() {
   } finally {
     await act(async () => resourceRoot.unmount());
     resourceContainer.remove();
-    window.IS_REACT_ACT_ENVIRONMENT = false;
   }
   return [
     "Lazy route loading redraws after first download, reuses cache and ignores stale selections",
-    "useAsyncData supports generic values, loading/errors, loader changes and StrictMode caching",
+    "useAsyncData supports generic values, loading/errors, loader changes and caching",
   ];
 };

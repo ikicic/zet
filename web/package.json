@@ -20,8 +20,6 @@
   "homepage": "https://github.com/ikicic/zet",
   "devDependencies": {
     "@types/maplibre-gl": "^1.13.2",
-    "@types/react": "^19.0.10",
-    "@types/react-dom": "^19.0.4",
     "css-loader": "^7.1.2",
     "html-webpack-plugin": "^5.6.3",
     "prettier": "^3.9.5",
@@ -35,7 +33,6 @@
   },
   "dependencies": {
     "maplibre-gl": "^5.24.2",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "preact": "^10.28.4"
   }
 }
