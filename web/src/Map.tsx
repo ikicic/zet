@@ -56,6 +56,7 @@ import { fetchJson, isRetryableFetchError } from "./fetchJson";
 const URL_PARAMS = new URLSearchParams(window.location.search);
 const PERFORMANCE_MODE = URL_PARAMS.get("perf") === "1";
 const STRESS_MODE = __DEV__ && URL_PARAMS.get("stress") === "1";
+const WEBGL_RECOVERY_TIMEOUT_MS = 10_000;
 const LOCATION_TRACKING_ENABLED_KEY = "zet-location-tracking-enabled";
 
 function getLocationTrackingEnabled(): boolean {
@@ -513,38 +514,32 @@ export function Map() {
     });
     map.addControl(filterControlRef.current, "bottom-right");
 
-    // Initialize trajectory source and layer
-    map.on("load", () => {
-      if (isUnmounted) {
-        return;
-      }
-      try {
-        if (PERFORMANCE_MODE) {
-          updateMapCanvasDpr();
-        }
-
-        const emptyGeoJSON: maplibregl.GeoJSONSourceSpecification = {
+    // MapLibre restores ordinary style layers and images from its snapshot.
+    // If the loss interrupted style loading, the snapshot may be empty.
+    const ensureCollisionLayer = () => {
+      if (!map.getSource("collision-proxy")) {
+        map.addSource("collision-proxy", {
           type: "geojson",
           data: {
             type: "FeatureCollection",
             features: [],
           },
-        };
-
-        // Create an empty icon for collision detection.
+        });
+      }
+      if (!map.hasImage("ghost-marker")) {
         const SIZE = 13 * window.devicePixelRatio;
         const canvas = document.createElement("canvas");
         canvas.width = SIZE;
         canvas.height = SIZE;
-        const ctx = canvas.getContext("2d")!;
+        const ctx = canvas.getContext("2d");
+        if (!ctx)
+          throw new Error("Could not create collision marker canvas context");
         ctx.fillStyle = "red";
         ctx.fillRect(0, 0, SIZE, SIZE);
         map.addImage("ghost-marker", ctx.getImageData(0, 0, SIZE, SIZE));
-
-        // Add a ghost layer, containing one symbol for each vehicle, such that
-        // maplibre hides area names benith vehicles. This way we declutter the
-        // map a bit.
-        map.addSource("collision-proxy", emptyGeoJSON);
+      }
+      // Invisible vehicle symbols keep map labels clear of the markers.
+      if (!map.getLayer("collision-proxy")) {
         map.addLayer({
           id: "collision-proxy",
           type: "symbol",
@@ -555,13 +550,41 @@ export function Map() {
             // "Show" all vehicles even if they overlap, to hopefully speed up
             // the collision step.
             "icon-allow-overlap": true,
-            "icon-ignore-placement": false, // Hide map labels benith this layer.
+            "icon-ignore-placement": false, // Hide map labels beneath this layer.
           },
           paint: {
             "icon-opacity": 0, // Do not render, just use for collision detection.
           },
         });
+      }
+    };
 
+    let initialLoadFired = false;
+    let recoveryTimer: number | undefined;
+    const showLayerFailure = (error: unknown) => {
+      if (isUnmounted) return;
+      const size = [
+        map.getContainer().clientWidth,
+        map.getContainer().clientHeight,
+      ];
+      cleanup();
+      setMapFailure(
+        diagnoseMapFailure(error, size, maplibregl.getVersion(), "map-layers"),
+      );
+    };
+    const waitForRecovery = (error: unknown) => {
+      // Keep the first error and deadline even if another loss interrupts recovery.
+      recoveryTimer ??= window.setTimeout(
+        () => showLayerFailure(error),
+        WEBGL_RECOVERY_TIMEOUT_MS,
+      );
+    };
+    const initializeLayers = () => {
+      if (isUnmounted) return;
+      initialLoadFired = true;
+      try {
+        if (PERFORMANCE_MODE) updateMapCanvasDpr();
+        ensureCollisionLayer();
         vehicleDelayTooltipRef.current = new VehicleDelayTooltip(map);
         const vehicleLayer = new VehicleLayer(map, {
           onVehicleClick: (vehicle) => {
@@ -593,32 +616,43 @@ export function Map() {
         if (realTimeData.current) {
           redraw();
         }
+        window.clearTimeout(recoveryTimer);
+        recoveryTimer = undefined;
       } catch (error) {
         console.error("Map layer initialization failed", error);
-        const size = [
-          map.getContainer().clientWidth,
-          map.getContainer().clientHeight,
-        ];
-        // MapLibre may still be dispatching its load event. Tear down afterward.
-        queueMicrotask(() => {
-          if (isUnmounted) return;
-          cleanup();
-          setMapFailure(
-            diagnoseMapFailure(
-              error,
-              size,
-              maplibregl.getVersion(),
-              "map-layers",
-            ),
-          );
-        });
+        // Shader creation can fail before the browser dispatches context loss.
+        if (map.painter.context.gl.isContextLost()) {
+          waitForRecovery(error);
+        } else {
+          // Let MapLibre finish dispatching its load event before teardown.
+          queueMicrotask(() => showLayerFailure(error));
+        }
       }
+    };
+
+    map.once("load", initializeLayers);
+    map.on("webglcontextlost", () => {
+      // The style and its custom layers have already been destroyed. Keep
+      // receiving the feed, but don't use the map until the style is ready.
+      // After the initial load, only style.load fires on restoration.
+      if (initialLoadFired) map.once("style.load", initializeLayers);
+      waitForRecovery(new Error("WebGL context recovery timed out"));
+      mapLoadedRef.current = false;
+      vehicleLayerRef.current?.detachListeners();
+      vehicleLayerRef.current = null;
+      vehicleDelayTooltipRef.current?.setVehicle(null);
+      vehicleDelayTooltipRef.current = null;
+    });
+    map.on("webglcontextrestored", () => {
+      // An interrupted style request leaves MapLibre without a saved style.
+      if (!map.style) map.setStyle(mapStyleUrl);
     });
 
     // Cleanup
     const cleanup = () => {
       if (isUnmounted) return;
       isUnmounted = true;
+      window.clearTimeout(recoveryTimer);
       if (stressAnimationFrame !== null) {
         cancelAnimationFrame(stressAnimationFrame);
       }

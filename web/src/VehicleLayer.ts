@@ -148,10 +148,14 @@ export class VehicleLayer {
     map.on("mousemove", this.handleMouseMove);
   }
 
-  destroy() {
+  detachListeners() {
     this.map.off("resize", this.onResize);
     this.map.off("click", this.handleClick);
     this.map.off("mousemove", this.handleMouseMove);
+  }
+
+  destroy() {
+    this.detachListeners();
     if (this.map.getLayer(this.markerLayer.id)) {
       this.map.removeLayer(this.markerLayer.id);
     }

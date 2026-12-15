@@ -173,10 +173,9 @@ module.exports = async function recoveryTests() {
       text: async () => JSON.stringify(data),
     };
   };
-  Math.random = () => 0.05;
   const component = load("./Map").Map;
-  const waitFor = async (condition, description) => {
-    const deadline = Date.now() + 5000;
+  const waitFor = async (condition, description, timeout = 5000) => {
+    const deadline = Date.now() + timeout;
     while (!condition()) {
       if (Date.now() > deadline) throw new Error("Timed out: " + description);
       await act(async () => {
@@ -239,12 +238,18 @@ module.exports = async function recoveryTests() {
         "Map failure prevented the update connection",
       );
       const before = pageFetches;
-      await act(async () =>
-        socket.emit("message", {
-          type: "app-version",
-          version: "b".repeat(20),
-        }),
-      );
+      // Only force the rollout decision. MapLibre needs unique random worker IDs.
+      await act(async () => {
+        Math.random = () => 0.05;
+        try {
+          socket.emit("message", {
+            type: "app-version",
+            version: "b".repeat(20),
+          });
+        } finally {
+          Math.random = original.random;
+        }
+      });
       check(
         pageFetches === before + 1,
         "Untouched failure feedback prevented update recovery",
@@ -257,6 +262,29 @@ module.exports = async function recoveryTests() {
     );
 
     realMap();
+    let interrupted = false;
+    marker.prototype.onAdd = (map, gl) => {
+      marker.prototype.onAdd = originalOnAdd;
+      const extension = gl.getExtension("WEBGL_lose_context");
+      map.once("webglcontextlost", () => {
+        interrupted = true;
+        setTimeout(() => extension.restoreContext(), 0);
+      });
+      extension.loseContext();
+      throw new Error("Context lost during marker initialization");
+    };
+    await mount();
+    await waitFor(
+      () => interrupted && map.loaded() && map.getLayer("vehicle-trajectories"),
+      "recovery after interrupted layer initialization",
+    );
+    check(
+      map.getLayer("vehicle-markers") && !container.querySelector("textarea"),
+      "Transient initialization loss left the map unavailable",
+    );
+    passed.push("WebGL loss during initial layer setup recovers");
+    await unmount();
+
     vehicleModule.VehicleLayer = class extends originalVehicleLayer {
       constructor(map, options) {
         super(map, options);
@@ -326,6 +354,60 @@ module.exports = async function recoveryTests() {
     check(
       layer.selectedVehicle === layer.vehicles[0],
       "Clicked vehicle was not passed to the renderer",
+    );
+    const gl = map.getCanvas().getContext("webgl2");
+    const loss = gl.getExtension("WEBGL_lose_context");
+    const errors = [];
+    const recordError = (event) => errors.push(event.error.message);
+    map.on("error", recordError);
+    for (const route of [3, 2]) {
+      const previousLayer = layer;
+      const shape = route === 3 ? "b" : "a";
+      const lost = map.once("webglcontextlost");
+      loss.loseContext();
+      await lost;
+      // Let the browser finish dispatching the cancelable loss event.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await act(async () =>
+        socket.emit("message", feed(true, "new", route, shape)),
+      );
+      loss.restoreContext();
+      await waitFor(() => layer !== previousLayer, "rebuilt vehicle layers");
+      await waitFor(
+        () => layer.selectedShape?.id === shape,
+        "latest vehicle shape",
+      );
+      await waitFor(
+        () =>
+          map.loaded() &&
+          layer.lastRendered[0]?.vehicle === layer.selectedVehicle,
+        "restored map to render the selected vehicle",
+      );
+      check(
+        layer.highlightedRouteId === route &&
+          layer.selectedVehicle === layer.vehicles[0] &&
+          layer.vehicles[0].routeId === route,
+        "Restored map lost the selected vehicle or used stale data",
+      );
+      check(
+        map.getLayersOrder().join(",") ===
+          "collision-proxy,vehicle-trajectories,vehicle-markers" &&
+          map.hasImage("ghost-marker") &&
+          map.getSource("collision-proxy"),
+        "Restored map lost layers, ordering or collision data",
+      );
+      check(
+        layer.markerLayer.program &&
+          layer.trajectoryLayer.program &&
+          gl.isProgram(layer.markerLayer.program) &&
+          gl.isProgram(layer.trajectoryLayer.program),
+        "Restored custom layers lack valid WebGL programs",
+      );
+    }
+    map.off("error", recordError);
+    check(!errors.length, "Map errors during recovery: " + errors.join(", "));
+    passed.push(
+      "Repeated WebGL recovery restores vehicle layers, live updates and selection",
     );
     await act(async () => socket.emit("message", feed(false)));
     check(
@@ -403,6 +485,19 @@ module.exports = async function recoveryTests() {
     passed.push(
       "Real map selection recovers after a feed gap, follows the new route/shape and respects explicit deselection",
     );
+    loss.loseContext();
+    await waitFor(
+      () => container.querySelector("textarea"),
+      "feedback after permanent context loss",
+      12000,
+    );
+    const report = parseReport(container.querySelector("textarea").value);
+    check(
+      report.error.message.includes("WebGL context recovery timed out") &&
+        !container.querySelector("button.feedback-submit").disabled,
+      "Unrecoverable context loss did not produce submittable feedback",
+    );
+    passed.push("Permanent WebGL loss offers a feedback report");
     await unmount();
     return passed;
   } finally {

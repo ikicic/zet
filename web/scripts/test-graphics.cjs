@@ -163,6 +163,9 @@ async function browserTests() {
             released++;
             extension.loseContext();
           },
+          restoreContext() {
+            extension.restoreContext();
+          },
         };
       }
       return extension;
