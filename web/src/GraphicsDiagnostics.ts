@@ -415,6 +415,12 @@ export type GraphicsDiagnostics = ReturnType<typeof collectGraphicsDiagnostics>;
 
 export interface MapFailure {
   error: ReturnType<typeof describeError>;
+  initialization?: {
+    step: string;
+    mapPreviouslyRendered: boolean;
+    contextLossObserved: boolean;
+    contextRestorationObserved: boolean;
+  };
   diagnostics?: GraphicsDiagnostics;
   diagnosticsError?: ReturnType<typeof describeError>;
 }

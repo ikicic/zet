@@ -79,6 +79,7 @@ export function formatMapFailureMessage(failure: MapFailure): string {
     json = JSON.stringify(
       {
         truncated: true,
+        initialization: failure.initialization,
         error: errorSummary(failure.error),
         diagnostics: diagnostics && {
           failureStage: shorten(diagnostics.failureStage, limit),

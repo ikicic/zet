@@ -18,6 +18,7 @@ import {
 export interface VehicleLayerOptions {
   onVehicleClick: (vehicle: Vehicle) => void;
   onNothingClick: () => void;
+  onCanvasError?: (error: Error) => void;
   measureInitialAtlasBuild?: boolean;
 }
 
@@ -111,7 +112,6 @@ export class VehicleLayer {
   private lastRendered: RenderedVehicle[] = [];
   private lastState: LastState | null = null;
   private _initialAtlasBuildMs: number | null = null;
-  private readonly onResize = () => this.ensureAtlas();
 
   get initialAtlasBuildMs(): number | null {
     return this._initialAtlasBuildMs;
@@ -129,7 +129,7 @@ export class VehicleLayer {
     this.options = options;
     this.measureInitialAtlasBuild = options.measureInitialAtlasBuild === true;
 
-    this.markerLayer = new WebGLMarkerRenderer();
+    this.markerLayer = new WebGLMarkerRenderer(options.onCanvasError);
     this.markerLayer.setFrameBuilder(() => this.buildMarkers());
     map.addLayer(this.markerLayer);
     this.trajectoryLayer = new TrajectoryLayer();
@@ -139,7 +139,6 @@ export class VehicleLayer {
     map.addLayer(this.trajectoryLayer, this.markerLayer.id);
 
     this.ensureAtlas();
-    map.on("resize", this.onResize);
 
     this.handleClick = this.handleClick.bind(this);
     this.handleMouseMove = this.handleMouseMove.bind(this);
@@ -149,7 +148,6 @@ export class VehicleLayer {
   }
 
   detachListeners() {
-    this.map.off("resize", this.onResize);
     this.map.off("click", this.handleClick);
     this.map.off("mousemove", this.handleMouseMove);
   }
@@ -282,6 +280,8 @@ export class VehicleLayer {
 
   /** Rebuild marker instances using the map transform for this frame. */
   private buildMarkers() {
+    // Handle DPR changes here so an atlas failure on resize follows the
+    // same error path as an upload failure during rendering.
     this.ensureAtlas();
 
     const center = this.map.getCenter();

@@ -19,6 +19,12 @@ module.exports = async function recoveryTests() {
     creationErrors: [],
   });
   const normal = {
+    initialization: {
+      step: "vehicle layers",
+      mapPreviouslyRendered: true,
+      contextLossObserved: true,
+      contextRestorationObserved: true,
+    },
     error: {
       name: "Error",
       message: { message: "shader failed", statusMessage: "driver error" },
@@ -80,6 +86,10 @@ module.exports = async function recoveryTests() {
     check(
       report.truncated && report.error.name === "Error",
       "Missing truncation marker or original error",
+    );
+    check(
+      report.initialization.mapPreviouslyRendered === true,
+      "Truncated report lost the previous render flag",
     );
     check(
       report.diagnostics.webgl1.map.render === "passed" &&
@@ -201,24 +211,55 @@ module.exports = async function recoveryTests() {
       }
     };
   };
+  const withoutCanvas2D = (fn) => {
+    const proto = HTMLCanvasElement.prototype;
+    const getContext = proto.getContext;
+    proto.getContext = function (type, options) {
+      return type === "2d" ? null : getContext.call(this, type, options);
+    };
+    try {
+      fn();
+    } finally {
+      proto.getContext = getContext;
+    }
+  };
   try {
-    for (const failureStage of ["map-constructor", "map-layers"]) {
+    for (const scenario of [
+      "constructor",
+      "allocation",
+      "context loss",
+      "atlas",
+    ]) {
+      const lost = scenario === "context loss";
+      const failureStage =
+        scenario === "constructor" ? "map-constructor" : "map-layers";
       if (failureStage === "map-constructor")
         window.maplibregl.Map = class {
           constructor() {
             throw new Error("Injected constructor failure");
           }
         };
-      else {
+      else if (scenario === "atlas") {
         realMap();
-        marker.prototype.onAdd = () => {
-          throw new Error("Injected renderer failure");
+        // Atlas sizing first needs a 2D context to measure route labels.
+        vehicleModule.VehicleLayer = class extends originalVehicleLayer {
+          ensureAtlas() {
+            withoutCanvas2D(() => super.ensureAtlas());
+          }
+        };
+      } else {
+        realMap();
+        marker.prototype.onAdd = function (map, gl) {
+          if (lost) gl.getExtension("WEBGL_lose_context").loseContext();
+          else gl.createShader = () => null;
+          originalOnAdd.call(this, map, gl);
         };
       }
       await mount();
       await waitFor(
         () => container.querySelector("textarea"),
         "failure feedback",
+        lost ? 12000 : 5000,
       );
       const report = parseReport(container.querySelector("textarea").value);
       check(
@@ -226,9 +267,39 @@ module.exports = async function recoveryTests() {
         "Failure stage was misreported",
       );
       check(
-        report.error.message.includes("Injected"),
-        "Original initialization failure was lost",
+        report.initialization.mapPreviouslyRendered === false,
+        "Startup failure incorrectly reported a working map",
       );
+      if (scenario === "atlas") {
+        check(
+          report.initialization.step === "vehicle layers" &&
+            report.error.message ===
+              "Could not create 2D context for marker label measurement" &&
+            !report.initialization.contextLossObserved,
+          "Unexpected marker canvas report: " + JSON.stringify(report.error),
+        );
+        passed.push(
+          "Feedback identifies a missing 2D context during marker label measurement",
+        );
+      } else if (failureStage === "map-layers") {
+        check(
+          report.initialization.step === "vehicle layers" &&
+            report.error.contextLost === lost &&
+            report.initialization.contextLossObserved === lost &&
+            report.initialization.contextRestorationObserved === false &&
+            /^Could not (allocate|compile) marker vertex shader/.test(
+              report.error.message,
+            ),
+          "Unexpected layer failure: " +
+            JSON.stringify([report.initialization, report.error]),
+        );
+      } else {
+        check(
+          report.initialization.step === "map constructor" &&
+            report.error.message.includes("Injected"),
+          "Original constructor failure was lost",
+        );
+      }
       check(
         !container.querySelector("button.feedback-submit").disabled,
         "Generated report cannot be submitted",
@@ -256,6 +327,7 @@ module.exports = async function recoveryTests() {
       );
       await unmount();
       marker.prototype.onAdd = originalOnAdd;
+      vehicleModule.VehicleLayer = originalVehicleLayer;
     }
     passed.push(
       "Constructor and custom-renderer failures show submittable diagnostics and still receive startup updates",
@@ -283,6 +355,40 @@ module.exports = async function recoveryTests() {
       "Transient initialization loss left the map unavailable",
     );
     passed.push("WebGL loss during initial layer setup recovers");
+    const rendered = map.once("render");
+    map.triggerRepaint();
+    await rendered;
+    marker.prototype.onAdd = function (map, gl) {
+      gl.getExtension("WEBGL_lose_context").loseContext();
+      originalOnAdd.call(this, map, gl);
+    };
+    const nextLoss = map
+      .getCanvas()
+      .getContext("webgl2")
+      .getExtension("WEBGL_lose_context");
+    const lostAgain = map.once("webglcontextlost");
+    nextLoss.loseContext();
+    await lostAgain;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    nextLoss.restoreContext();
+    await waitFor(
+      () => container.querySelector("textarea"),
+      "failed layer restoration",
+      12000,
+    );
+    const restoredReport = parseReport(
+      container.querySelector("textarea").value,
+    );
+    check(
+      restoredReport.initialization.step === "vehicle layers" &&
+        restoredReport.initialization.mapPreviouslyRendered === true &&
+        restoredReport.initialization.contextRestorationObserved === true &&
+        restoredReport.error.contextLost === true &&
+        restoredReport.error.message.includes("marker vertex shader"),
+      "A second loss during restoration hid the shader error or earlier render",
+    );
+    passed.push("Failed layer restoration preserves the previous render flag");
+    marker.prototype.onAdd = originalOnAdd;
     await unmount();
 
     vehicleModule.VehicleLayer = class extends originalVehicleLayer {
@@ -292,6 +398,27 @@ module.exports = async function recoveryTests() {
         callbacks = options;
       }
     };
+    await mount();
+    await waitFor(() => layer, "vehicle layer before pixel ratio change");
+    const firstFrame = map.once("render");
+    map.triggerRepaint();
+    await firstFrame;
+    layer.atlasDpr = -1; // Force atlas rebuilding on the next frame.
+    await act(async () => withoutCanvas2D(() => map.redraw()));
+    await waitFor(
+      () => container.querySelector("textarea"),
+      "atlas rebuild feedback",
+    );
+    const redrawReport = parseReport(container.querySelector("textarea").value);
+    check(
+      redrawReport.initialization.step === "marker rendering" &&
+        redrawReport.initialization.mapPreviouslyRendered === true &&
+        redrawReport.error.message.includes("marker label measurement"),
+      "A later marker canvas failure bypassed feedback",
+    );
+    passed.push("Marker canvas failures during redraw offer feedback");
+    await unmount();
+    layer = null;
     await mount();
     await act(async () =>
       socket.emit("message", { type: "app-version", version: meta.content }),
@@ -494,6 +621,10 @@ module.exports = async function recoveryTests() {
     const report = parseReport(container.querySelector("textarea").value);
     check(
       report.error.message.includes("WebGL context recovery timed out") &&
+        report.initialization.step === "context recovery" &&
+        report.initialization.mapPreviouslyRendered === true &&
+        report.initialization.contextLossObserved === true &&
+        report.initialization.contextRestorationObserved === false &&
         !container.querySelector("button.feedback-submit").disabled,
       "Unrecoverable context loss did not produce submittable feedback",
     );

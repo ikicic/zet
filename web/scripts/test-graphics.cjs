@@ -575,7 +575,7 @@ async function main() {
       );
       timeout = setTimeout(
         () => reject(new Error(`Graphics tests timed out: ${stderr}`)),
-        60000,
+        90000,
       );
     }).finally(async () => {
       clearTimeout(timeout);

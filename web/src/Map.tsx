@@ -347,6 +347,30 @@ export function Map() {
       : undefined;
 
     const center: [number, number] = [15.9819, 45.815];
+    const initialization = {
+      step: "map constructor",
+      mapPreviouslyRendered: false,
+      contextLossObserved: false,
+      contextRestorationObserved: false,
+    };
+    // Capture non-bubbling events even before MapLibre returns the map.
+    const container = mapContainer.current;
+    const recordLoss = () => {
+      initialization.contextLossObserved = true;
+    };
+    const recordRestoration = () => {
+      initialization.contextRestorationObserved = true;
+    };
+    container.addEventListener("webglcontextlost", recordLoss, true);
+    container.addEventListener("webglcontextrestored", recordRestoration, true);
+    const stopRecording = () => {
+      container.removeEventListener("webglcontextlost", recordLoss, true);
+      container.removeEventListener(
+        "webglcontextrestored",
+        recordRestoration,
+        true,
+      );
+    };
     let map: maplibregl.Map;
     try {
       map = new maplibregl.Map({
@@ -372,6 +396,7 @@ export function Map() {
         boxZoom: false,
       });
     } catch (error) {
+      stopRecording();
       console.error("Map initialization failed", error);
       const failure = diagnoseMapFailure(
         error,
@@ -379,9 +404,10 @@ export function Map() {
         maplibregl.getVersion(),
       );
       mapContainer.current.replaceChildren();
-      setMapFailure(failure);
+      setMapFailure({ ...failure, initialization });
       return;
     }
+    initialization.step = "map load";
     mapRef.current = map;
     setMapFailure(null);
     if (STRESS_MODE) {
@@ -518,6 +544,7 @@ export function Map() {
     // MapLibre restores ordinary style layers and images from its snapshot.
     // If the loss interrupted style loading, the snapshot may be empty.
     const ensureCollisionLayer = () => {
+      initialization.step = "collision source";
       if (!map.getSource("collision-proxy")) {
         map.addSource("collision-proxy", {
           type: "geojson",
@@ -527,6 +554,7 @@ export function Map() {
           },
         });
       }
+      initialization.step = "collision marker image";
       if (!map.hasImage("ghost-marker")) {
         const SIZE = 13 * window.devicePixelRatio;
         const canvas = document.createElement("canvas");
@@ -538,6 +566,7 @@ export function Map() {
         map.addImage("ghost-marker", ctx.getImageData(0, 0, SIZE, SIZE));
       }
       // Invisible vehicle symbols keep map labels clear of the markers.
+      initialization.step = "collision layer";
       if (!map.getLayer("collision-proxy")) {
         map.addLayer({
           id: "collision-proxy",
@@ -560,23 +589,46 @@ export function Map() {
 
     let initialLoadFired = false;
     let recoveryTimer: number | undefined;
-    const showLayerFailure = (error: unknown) => {
+    let recoveryFailure: { error: unknown; step: string } | undefined;
+    const showLayerFailure = (error: unknown, step: string) => {
       if (isUnmounted) return;
       const size = [
         map.getContainer().clientWidth,
         map.getContainer().clientHeight,
       ];
       cleanup();
-      setMapFailure(
-        diagnoseMapFailure(error, size, maplibregl.getVersion(), "map-layers"),
-      );
+      setMapFailure({
+        ...diagnoseMapFailure(
+          error,
+          size,
+          maplibregl.getVersion(),
+          "map-layers",
+        ),
+        initialization: { ...initialization, step },
+      });
     };
-    const waitForRecovery = (error: unknown) => {
-      // Keep the first error and deadline even if another loss interrupts recovery.
-      recoveryTimer ??= window.setTimeout(
-        () => showLayerFailure(error),
-        WEBGL_RECOVERY_TIMEOUT_MS,
-      );
+    const waitForRecovery = () => {
+      // Keep the original deadline, but prefer a concrete error if rebuilding
+      // the layers fails while recovery is already in progress.
+      const step = initialization.step;
+      recoveryTimer ??= window.setTimeout(() => {
+        if (recoveryFailure) {
+          showLayerFailure(recoveryFailure.error, recoveryFailure.step);
+        } else {
+          showLayerFailure(new Error("WebGL context recovery timed out"), step);
+        }
+      }, WEBGL_RECOVERY_TIMEOUT_MS);
+    };
+    const handleLayerFailure = (error: unknown, step: string) => {
+      mapLoadedRef.current = false;
+      // Shader creation can fail before the browser dispatches context loss.
+      if (map.painter.context.gl.isContextLost()) {
+        recoveryFailure ??= { error, step };
+        waitForRecovery();
+      } else {
+        // Let MapLibre finish dispatching load or drawing before teardown.
+        queueMicrotask(() => showLayerFailure(error, step));
+      }
     };
     const initializeLayers = () => {
       if (isUnmounted) return;
@@ -584,8 +636,11 @@ export function Map() {
       try {
         if (PERFORMANCE_MODE) updateMapCanvasDpr();
         ensureCollisionLayer();
+        initialization.step = "vehicle layers";
         vehicleDelayTooltipRef.current = new VehicleDelayTooltip(map);
         const vehicleLayer = new VehicleLayer(map, {
+          onCanvasError: (error) =>
+            handleLayerFailure(error, "marker rendering"),
           onVehicleClick: (vehicle) => {
             selectedVehicleRef.current = vehicle;
             setSelectedShapeId(vehicle.shapeId);
@@ -611,31 +666,40 @@ export function Map() {
 
         mapLoadedRef.current = true;
 
+        initialization.step = "initial redraw";
         // If we already have vehicle data from WebSocket, display it now
         if (realTimeData.current) {
           redraw();
         }
         window.clearTimeout(recoveryTimer);
         recoveryTimer = undefined;
+        recoveryFailure = undefined;
+        // A subsequent loss starts a separate recovery attempt.
+        initialization.step = "context recovery";
+        initialization.contextLossObserved = false;
+        initialization.contextRestorationObserved = false;
       } catch (error) {
         console.error("Map layer initialization failed", error);
-        // Shader creation can fail before the browser dispatches context loss.
-        if (map.painter.context.gl.isContextLost()) {
-          waitForRecovery(error);
-        } else {
-          // Let MapLibre finish dispatching its load event before teardown.
-          queueMicrotask(() => showLayerFailure(error));
-        }
+        handleLayerFailure(error, initialization.step);
       }
     };
 
+    // MapLibre renders the base map before "load". Count the first completed
+    // frame with our layers, and remember it across context restorations.
+    const recordFirstRender = () => {
+      if (!mapLoadedRef.current || map.painter.context.gl.isContextLost())
+        return;
+      initialization.mapPreviouslyRendered = true;
+      map.off("render", recordFirstRender);
+    };
+    map.on("render", recordFirstRender);
     map.once("load", initializeLayers);
     map.on("webglcontextlost", () => {
       // The style and its custom layers have already been destroyed. Keep
       // receiving the feed, but don't use the map until the style is ready.
       // After the initial load, only style.load fires on restoration.
       if (initialLoadFired) map.once("style.load", initializeLayers);
-      waitForRecovery(new Error("WebGL context recovery timed out"));
+      waitForRecovery();
       mapLoadedRef.current = false;
       vehicleLayerRef.current?.detachListeners();
       vehicleLayerRef.current = null;
@@ -651,6 +715,8 @@ export function Map() {
     const cleanup = () => {
       if (isUnmounted) return;
       isUnmounted = true;
+      stopRecording();
+      map.off("render", recordFirstRender);
       window.clearTimeout(recoveryTimer);
       if (stressAnimationFrame !== null) {
         cancelAnimationFrame(stressAnimationFrame);

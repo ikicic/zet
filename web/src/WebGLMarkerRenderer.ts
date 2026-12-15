@@ -1,4 +1,5 @@
 import {
+  CanvasContextError,
   createLayerProgram,
   requireCanvas2D,
   requireGLResource,
@@ -171,6 +172,10 @@ export class WebGLMarkerRenderer implements maplibregl.CustomLayerInterface {
   private unselectedInstanceCount = 0;
   private frameBuilder: (() => void) | null = null;
   private betweenMarkerGroups: ((gl: GL) => void) | null = null;
+
+  constructor(
+    private readonly onCanvasError?: (error: CanvasContextError) => void,
+  ) {}
 
   /** Called at the start of each custom-layer render, before drawing. */
   setFrameBuilder(fn: () => void) {
@@ -347,10 +352,15 @@ export class WebGLMarkerRenderer implements maplibregl.CustomLayerInterface {
       return;
     }
 
-    // Project vehicles and fill the instance buffer using the current transform.
-    this.frameBuilder?.();
-
-    this.uploadAtlas(gl, this.atlas);
+    try {
+      this.frameBuilder?.();
+      this.uploadAtlas(gl, this.atlas);
+    } catch (error) {
+      if (!(error instanceof CanvasContextError) || !this.onCanvasError)
+        throw error;
+      this.onCanvasError(error);
+      return;
+    }
 
     const count = this.instanceCount;
     if (count === 0) {
