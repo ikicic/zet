@@ -12,16 +12,27 @@
   place-items: center;
   width: 100%;
   min-height: 100%;
-  padding: 24px;
+  padding: clamp(12px, 4vw, 24px);
   box-sizing: border-box;
 }
 
 .map-unavailable > div {
   width: 100%;
   min-width: 0;
-  max-width: 480px;
+  max-width: 576px;
 }
 
 .map-unavailable h1 {
   font-size: 1.5rem;
+}
+
+.map-unavailable .feedback-textarea {
+  min-height: clamp(150px, 24vh, 240px);
+  line-height: 1.4;
+}
+
+.map-unavailable .feedback-description {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }

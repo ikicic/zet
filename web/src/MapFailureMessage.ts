@@ -1,14 +1,11 @@
 import type { ContextProbe, MapFailure } from "./GraphicsDiagnostics";
 
-const MAX_PREFILLED_LENGTH = 19_000;
-const PREFIX = `Pozdrav,
-
-karta se ne može prikazati na mojem uređaju.
-Molim vas za podršku za moj uređaj i preglednik.
-
-
-Tehnički podaci:
-`;
+// Leave space for a 1,000-character description and a blank line.
+export const MAX_REPORT_LENGTH = 20_000;
+export const MAX_DESCRIPTION_LENGTH = 1000;
+export const MAX_PREFILLED_LENGTH =
+  MAX_REPORT_LENGTH - MAX_DESCRIPTION_LENGTH - 2;
+const PREFIX = "Tehnički podaci:\n";
 
 // Bound structured values too: MapLibre sometimes puts JSON in Error.message.
 function shorten(value: unknown, limit: number): unknown {

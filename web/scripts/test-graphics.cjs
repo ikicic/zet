@@ -461,7 +461,7 @@ async function main() {
   const maplibreCss = fs.readFileSync(
     require.resolve("maplibre-gl/dist/maplibre-gl.css"),
   );
-  const mapCss = ["Map.css", "Overlay.css"]
+  const mapCss = ["Map.css", "Overlay.css", "Feedback.css"]
     .map((file) =>
       fs.readFileSync(path.join(__dirname, "../src", file), "utf8"),
     )

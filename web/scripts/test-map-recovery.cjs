@@ -79,7 +79,7 @@ module.exports = async function recoveryTests() {
     };
     const text = formatMapFailureMessage(failure);
     check(
-      text.length <= 19000 && (text + "x".repeat(1000)).length <= 20000,
+      (text + "\n\n" + "x".repeat(1000)).length <= 20000,
       "Report did not leave 1000 characters for the user",
     );
     const report = parseReport(text);
@@ -131,6 +131,9 @@ module.exports = async function recoveryTests() {
     map,
     pageFetches = 0;
   const sockets = [];
+  const reportField = () =>
+    container.querySelector(".feedback-form > textarea");
+  const submissions = [];
   const staticData = {
     shapes: {
       ids: ["a", "b"],
@@ -165,6 +168,10 @@ module.exports = async function recoveryTests() {
     }
   };
   window.fetch = async (url, options = {}) => {
+    if (String(url).endsWith("/api/feedback")) {
+      submissions.push(JSON.parse(options.body));
+      return { ok: true, json: async () => ({}) };
+    }
     if (options.cache === "reload") {
       pageFetches++;
       // Keep the test in this document while verifying an attempted recovery.
@@ -261,7 +268,7 @@ module.exports = async function recoveryTests() {
         "failure feedback",
         lost ? 12000 : 5000,
       );
-      const report = parseReport(container.querySelector("textarea").value);
+      const report = parseReport(reportField().value);
       check(
         report.diagnostics.failureStage === failureStage,
         "Failure stage was misreported",
@@ -325,11 +332,65 @@ module.exports = async function recoveryTests() {
         pageFetches === before + 1,
         "Untouched failure feedback prevented update recovery",
       );
+      if (scenario === "constructor" || scenario === "atlas") {
+        const description = container.querySelector(
+          ".feedback-description textarea",
+        );
+        const details = reportField().value;
+        if (scenario === "constructor") {
+          container.style.width = "960px";
+          check(
+            description.offsetWidth === 576 &&
+              reportField().offsetHeight >= 150,
+            "Unexpected desktop map feedback dimensions",
+          );
+          check(
+            [
+              description,
+              reportField(),
+              container.querySelector(".feedback-email"),
+            ].every((field) => getComputedStyle(field).fontSize === "14px"),
+            "Map feedback fields should use the original font size",
+          );
+          container.style.width = "320px";
+          check(
+            container.scrollWidth <= 320,
+            "Map feedback overflows a narrow screen",
+          );
+          container.style.width = "500px";
+        }
+        const note = "Karta se zamrznula nakon povećavanja.";
+        if (scenario === "atlas") {
+          const setter = Object.getOwnPropertyDescriptor(
+            HTMLTextAreaElement.prototype,
+            "value",
+          ).set;
+          await act(async () => {
+            setter.call(description, note);
+            description.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+        }
+        await act(async () =>
+          container.querySelector("button.feedback-submit").click(),
+        );
+        const sent = submissions.pop();
+        check(
+          sent?.kind === "map-error" &&
+            sent.message ===
+              (scenario === "atlas" ? note + "\n\n" : "") + details,
+          "Optional description or technical details were lost",
+        );
+        check(
+          !description.value && !reportField().value,
+          "Sent feedback was not cleared",
+        );
+      }
       await unmount();
       marker.prototype.onAdd = originalOnAdd;
       vehicleModule.VehicleLayer = originalVehicleLayer;
     }
     passed.push(
+      "Map reports submit with or without a separate user description",
       "Constructor and custom-renderer failures show submittable diagnostics and still receive startup updates",
     );
 
@@ -376,9 +437,7 @@ module.exports = async function recoveryTests() {
       "failed layer restoration",
       12000,
     );
-    const restoredReport = parseReport(
-      container.querySelector("textarea").value,
-    );
+    const restoredReport = parseReport(reportField().value);
     check(
       restoredReport.initialization.step === "vehicle layers" &&
         restoredReport.initialization.mapPreviouslyRendered === true &&
@@ -405,11 +464,8 @@ module.exports = async function recoveryTests() {
     await firstFrame;
     layer.atlasDpr = -1; // Force atlas rebuilding on the next frame.
     await act(async () => withoutCanvas2D(() => map.redraw()));
-    await waitFor(
-      () => container.querySelector("textarea"),
-      "atlas rebuild feedback",
-    );
-    const redrawReport = parseReport(container.querySelector("textarea").value);
+    await waitFor(() => reportField(), "atlas rebuild feedback");
+    const redrawReport = parseReport(reportField().value);
     check(
       redrawReport.initialization.step === "marker rendering" &&
         redrawReport.initialization.mapPreviouslyRendered === true &&
@@ -618,7 +674,7 @@ module.exports = async function recoveryTests() {
       "feedback after permanent context loss",
       12000,
     );
-    const report = parseReport(container.querySelector("textarea").value);
+    const report = parseReport(reportField().value);
     check(
       report.error.message.includes("WebGL context recovery timed out") &&
         report.initialization.step === "context recovery" &&

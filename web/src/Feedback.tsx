@@ -1,4 +1,9 @@
 import { useState } from "react";
+import {
+  MAX_DESCRIPTION_LENGTH,
+  MAX_PREFILLED_LENGTH,
+  MAX_REPORT_LENGTH,
+} from "./MapFailureMessage";
 import { getHttpUrl } from "./url";
 import "./Feedback.css";
 
@@ -13,7 +18,11 @@ export function FeedbackForm({
   title?: string;
   kind?: FeedbackKind;
 }) {
-  const maxMessageLength = kind === "map-error" ? 20_000 : 1000;
+  const isMapError = kind === "map-error";
+  const maxMessageLength = isMapError
+    ? MAX_REPORT_LENGTH
+    : MAX_DESCRIPTION_LENGTH;
+  const [description, setDescription] = useState("");
   const [message, setMessage] = useState(initialMessage);
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -22,15 +31,19 @@ export function FeedbackForm({
     text: string;
   } | null>(null);
 
+  const text = [description.trim(), message.trim()]
+    .filter(Boolean)
+    .join("\n\n");
+  const canSubmit =
+    text.length > 0 && text.length <= maxMessageLength && !submitting;
   const handleSubmit = async () => {
-    if (!message.trim() || message.length > maxMessageLength || submitting)
-      return;
+    if (!canSubmit) return;
 
     setSubmitting(true);
     setStatus(null);
 
     const body: { message: string; email?: string; kind: FeedbackKind } = {
-      message: message.trim(),
+      message: text,
       kind,
     };
     if (email.trim()) {
@@ -51,6 +64,7 @@ export function FeedbackForm({
           text: data.message || "Hvala na poruci!",
         });
         setMessage("");
+        setDescription("");
         setEmail("");
       } else {
         setStatus({
@@ -73,13 +87,26 @@ export function FeedbackForm({
           {status.text}
         </div>
       )}
+      {isMapError && (
+        <label className="feedback-description">
+          Što se dogodilo i što ste pokušali? (neobavezno)
+          <textarea
+            className="feedback-textarea"
+            placeholder="Je li karta prije radila? Što ste radili neposredno prije greške?"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            maxLength={MAX_DESCRIPTION_LENGTH}
+            disabled={submitting}
+          />
+        </label>
+      )}
       <textarea
         className="feedback-textarea"
         aria-label="Poruka"
-        placeholder="Vaša poruka..."
+        placeholder={isMapError ? "Tehnički podaci" : "Vaša poruka..."}
         value={message}
         onChange={(e) => setMessage(e.target.value)}
-        maxLength={maxMessageLength}
+        maxLength={isMapError ? MAX_PREFILLED_LENGTH : maxMessageLength}
         disabled={submitting}
       />
       <input
@@ -94,14 +121,13 @@ export function FeedbackForm({
       />
       <div className="feedback-footer">
         <span className="feedback-char-count">
-          {message.length}/{maxMessageLength}
+          {isMapError ? `Opis ${description.length}` : message.length}/
+          {MAX_DESCRIPTION_LENGTH}
         </span>
         <button
           className="feedback-submit"
           onClick={handleSubmit}
-          disabled={
-            !message.trim() || message.length > maxMessageLength || submitting
-          }
+          disabled={!canSubmit}
         >
           {submitting ? "Slanje..." : "Pošalji"}
         </button>
