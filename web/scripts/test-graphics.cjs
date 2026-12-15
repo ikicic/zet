@@ -42,6 +42,51 @@ async function browserTests() {
     passed.push(name);
   };
   const api = window.diagnostics;
+  const hasOwn = Object.getOwnPropertyDescriptor(Object, "hasOwn");
+  const at = Object.getOwnPropertyDescriptor(Array.prototype, "at");
+  const originalWorkerUrl = maplibregl.getWorkerUrl();
+  let worker, testUrl;
+  try {
+    delete Object.hasOwn;
+    delete Array.prototype.at;
+    window.recoveryModules.load("./MapLibreCompatibility");
+    check(
+      Object.hasOwn({ key: 1 }, "key") &&
+        !Object.hasOwn({}, "toString") &&
+        [1, 2].at(-1) === 2 &&
+        [1].at(-2) === undefined,
+      "Missing page polyfills",
+    );
+    // Workers have their own built-ins, independent of the page's.
+    const script = `
+      delete Object.hasOwn;
+      delete Array.prototype.at;
+      importScripts(${JSON.stringify(maplibregl.getWorkerUrl())});
+      postMessage(Object.hasOwn({key: 1}, "key") && [1, 2].at(-1) === 2);
+    `;
+    testUrl = URL.createObjectURL(
+      new Blob([script], { type: "text/javascript" }),
+    );
+    worker = new Worker(testUrl);
+    const working = await new Promise((resolve, reject) => {
+      worker.onmessage = (event) => resolve(event.data);
+      worker.onerror = (event) => reject(new Error(event.message));
+    });
+    check(working, "Missing MapLibre worker polyfills");
+    passed.push(
+      "Legacy browser polyfills work on the page and in MapLibre workers",
+    );
+  } finally {
+    worker?.terminate();
+    if (testUrl) URL.revokeObjectURL(testUrl);
+    // On legacy browsers the remaining tests still need the polyfills.
+    if (hasOwn && at && maplibregl.getWorkerUrl() !== originalWorkerUrl) {
+      URL.revokeObjectURL(maplibregl.getWorkerUrl());
+      maplibregl.setWorkerUrl(originalWorkerUrl);
+    }
+    if (hasOwn) Object.defineProperty(Object, "hasOwn", hasOwn);
+    if (at) Object.defineProperty(Array.prototype, "at", at);
+  }
   test("JSON error messages are structured and not repeated in stack frames", () => {
     const details = {
       requestedAttributes: { contextType: "webgl2", stencil: true },
