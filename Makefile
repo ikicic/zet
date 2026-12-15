@@ -20,5 +20,6 @@ test: $(VENV_DIR)/bin/activate web/node_modules
 	$(VENV_DIR)/bin/python -m unittest discover -s tests -p 'test_*.py'
 	node web/scripts/test-release-build.cjs
 	npm --prefix web run test:graphics
+	npm --prefix web run test:page
 
 .PHONY: all clean test

@@ -4,7 +4,10 @@
 
 Run `make test` from the repository root for Python, build and browser tests.
 Requires Chrome/Chromium; set `CHROME_BIN` if the executable is not
-`google-chrome`. To run only graphics tests: `cd web && npm run test:graphics`.
+`google-chrome`. Run `npm --prefix web run test:graphics` for the renderer and
+map recovery tests. Run `npm --prefix web run test:page` for the production
+page interactions. The page tests use a local map style, simulated location
+and feed data, and intercept feedback submissions.
 Add `?webgl=1` to the development-server URL to force the WebGL1 fallback.
 
 ## Frontend releases
