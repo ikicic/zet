@@ -591,6 +591,56 @@ module.exports = async function recoveryTests() {
     passed.push(
       "Repeated WebGL recovery restores vehicle layers, live updates and selection",
     );
+    const setHidden = (hidden) => {
+      if (hidden) {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value: "hidden",
+        });
+      } else {
+        delete document.visibilityState;
+      }
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    // The browser can restore WebGL while MapLibre's style reload is still
+    // waiting for an animation frame in a background tab.
+    const beforeHiding = layer;
+    const requestFrame = window.requestAnimationFrame;
+    const pendingFrames = [];
+    const lostBeforeHiding = map.once("webglcontextlost");
+    loss.loseContext();
+    await lostBeforeHiding;
+    try {
+      setHidden(true);
+      window.requestAnimationFrame = (callback) =>
+        -pendingFrames.push(callback);
+      const restored = map.once("webglcontextrestored");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      loss.restoreContext();
+      await restored;
+      await new Promise((resolve) => setTimeout(resolve, 10400));
+      check(
+        pendingFrames.length &&
+          layer === beforeHiding &&
+          !container.querySelector(".map-unavailable"),
+        "Hidden map timed out while waiting for a frame after WebGL restoration",
+      );
+    } finally {
+      window.requestAnimationFrame = requestFrame;
+      setHidden(false);
+      for (const callback of pendingFrames)
+        window.requestAnimationFrame(callback);
+    }
+    await waitFor(
+      () =>
+        layer !== beforeHiding &&
+        map.loaded() &&
+        layer.lastRendered[0]?.vehicle === layer.selectedVehicle,
+      "vehicle rendering after the tab became visible",
+    );
+    passed.push(
+      "Background WebGL restoration waits for visible animation frames",
+    );
     await act(async () => socket.emit("message", feed(false)));
     check(
       layer.selectedVehicle === null,
@@ -667,11 +717,29 @@ module.exports = async function recoveryTests() {
     passed.push(
       "Real map selection recovers after a feed gap, follows the new route/shape and respects explicit deselection",
     );
-    loss.loseContext();
+    // A loss that starts in a hidden tab must still time out once visible.
+    const lostWhileHidden = map.once("webglcontextlost");
+    let visibleAt;
+    try {
+      setHidden(true);
+      loss.loseContext();
+      await lostWhileHidden;
+      // Counting this hidden time would show feedback before nine visible seconds.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    } finally {
+      visibleAt = performance.now();
+      setHidden(false);
+    }
     await waitFor(
       () => container.querySelector("textarea"),
       "feedback after permanent context loss",
       12000,
+    );
+    // Check the first appearance, allowing a small margin for clock precision.
+    const visibleMs = performance.now() - visibleAt;
+    check(
+      visibleMs >= 9900,
+      `Recovery feedback appeared too early after ${Math.round(visibleMs)} visible ms`,
     );
     const report = parseReport(reportField().value);
     check(

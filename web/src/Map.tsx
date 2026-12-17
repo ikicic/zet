@@ -588,7 +588,7 @@ export function Map() {
     };
 
     let initialLoadFired = false;
-    let recoveryTimer: number | undefined;
+    let cancelRecoveryWait: (() => void) | undefined;
     let recoveryFailure: { error: unknown; step: string } | undefined;
     const showLayerFailure = (error: unknown, step: string) => {
       if (isUnmounted) return;
@@ -608,16 +608,32 @@ export function Map() {
       });
     };
     const waitForRecovery = () => {
-      // Keep the original deadline, but prefer a concrete error if rebuilding
-      // the layers fails while recovery is already in progress.
+      if (isUnmounted || cancelRecoveryWait) return;
       const step = initialization.step;
-      recoveryTimer ??= window.setTimeout(() => {
+      let timer: number | undefined;
+      const onTimeout = () => {
+        if (document.visibilityState !== "visible") return;
         if (recoveryFailure) {
           showLayerFailure(recoveryFailure.error, recoveryFailure.step);
         } else {
           showLayerFailure(new Error("WebGL context recovery timed out"), step);
         }
-      }, WEBGL_RECOVERY_TIMEOUT_MS);
+      };
+      // MapLibre needs an animation frame to reload the style, even after
+      // WebGL is restored. Give it a full deadline when the tab returns.
+      const onVisibilityChange = () => {
+        window.clearTimeout(timer);
+        if (document.visibilityState === "visible") {
+          timer = window.setTimeout(onTimeout, WEBGL_RECOVERY_TIMEOUT_MS);
+        }
+      };
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      cancelRecoveryWait = () => {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        window.clearTimeout(timer);
+        cancelRecoveryWait = undefined;
+      };
+      onVisibilityChange();
     };
     const handleLayerFailure = (error: unknown, step: string) => {
       mapLoadedRef.current = false;
@@ -671,8 +687,7 @@ export function Map() {
         if (realTimeData.current) {
           redraw();
         }
-        window.clearTimeout(recoveryTimer);
-        recoveryTimer = undefined;
+        cancelRecoveryWait?.();
         recoveryFailure = undefined;
         // A subsequent loss starts a separate recovery attempt.
         initialization.step = "context recovery";
@@ -717,7 +732,7 @@ export function Map() {
       isUnmounted = true;
       stopRecording();
       map.off("render", recordFirstRender);
-      window.clearTimeout(recoveryTimer);
+      cancelRecoveryWait?.();
       if (stressAnimationFrame !== null) {
         cancelAnimationFrame(stressAnimationFrame);
       }
