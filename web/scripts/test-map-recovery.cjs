@@ -300,23 +300,64 @@ module.exports = async function recoveryTests() {
       );
       await unmount();
     }
+    const disabled = "WebGL disabled, see about:support for why";
+    const policy = "disabled by site settings policy.";
+    const disabledProbe = { ...blockedProbe, creationErrors: [disabled] };
+    for (const failure of [
+      creationFailure(disabled),
+      creationFailure(policy),
+      {
+        ...normal,
+        diagnostics: {
+          ...normal.diagnostics,
+          webgl1: { map: disabledProbe },
+          webgl2: { map: disabledProbe },
+        },
+      },
+    ]) {
+      root = createRoot(container);
+      await act(() => root.render(createElement(MapUnavailable, { failure })));
+      const summary = container.querySelector("summary");
+      check(
+        container.innerText.includes("isključen WebGL") &&
+          container.innerText.includes("u drugom pregledniku") &&
+          !container.innerText.includes("pošaljite prijavu") &&
+          summary?.textContent === "Tehnički podaci i prijava greške" &&
+          !container.querySelector(".recovery-countdown") &&
+          !reportField().checkVisibility(),
+        "Disabled WebGL should give browser advice without requesting a report",
+      );
+      await act(() => summary.click());
+      check(
+        reportField().checkVisibility() &&
+          reportField().value === formatMapFailureMessage(failure) &&
+          !container.querySelector(".feedback-submit").disabled,
+        "Technical details should still allow optional feedback",
+      );
+      await unmount();
+    }
     root = createRoot(container);
     await act(() =>
       root.render(
         createElement(MapUnavailable, {
-          failure: creationFailure("WebGL disabled by site settings policy."),
+          failure: {
+            ...normal,
+            diagnostics: {
+              ...normal.diagnostics,
+              webgl2: { map: disabledProbe },
+            },
+          },
         }),
       ),
     );
     check(
-      !container.querySelector("details") &&
-        reportField().checkVisibility() &&
-        !container.querySelector(".recovery-countdown"),
-      "A browser policy block was mistaken for a temporary block",
+      container.innerText.includes("Došlo je do greške"),
+      "A working WebGL version was reported as disabled",
     );
     await unmount();
     passed.push(
-      "Only temporary WebGL blocks show retry advice and expandable reports",
+      "Temporary WebGL blocks show retry advice and expandable reports",
+      "Disabled WebGL suggests another browser without requesting feedback",
     );
 
     for (const scenario of [
@@ -697,16 +738,15 @@ module.exports = async function recoveryTests() {
         () => container.querySelector("details"),
         "temporary block after a rendered frame",
       );
-      creationError = "disabled by site settings policy.";
+      creationError = policy;
       await waitFor(
-        () =>
-          reportField()?.checkVisibility() &&
-          !container.querySelector("details"),
+        () => container.innerText.includes("isključen WebGL"),
         "permanent WebGL failure after a temporary block",
       );
       const policyReport = parseReport(reportField().value);
       check(
-        policyReport.initialization.mapPreviouslyRendered &&
+        !reportField().checkVisibility() &&
+          policyReport.initialization.mapPreviouslyRendered &&
           policyReport.diagnostics.webgl2.map.creationErrors.includes(
             creationError,
           ),

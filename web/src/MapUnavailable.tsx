@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { FeedbackForm } from "./Feedback";
 import {
-  isWebGLTemporarilyBlocked,
+  getWebGLBlockReason,
   shouldRetryMap,
   type MapFailure,
 } from "./GraphicsDiagnostics";
@@ -62,11 +62,11 @@ export function MapUnavailable({
   failure: MapFailure;
   onRetry: () => void;
 }) {
-  const blocked = isWebGLTemporarilyBlocked(failure);
+  const blockReason = getWebGLBlockReason(failure);
   const report = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const details = report.current;
-    if (!blocked || !details) {
+    if (blockReason !== "temporary" || !details) {
       return;
     }
 
@@ -91,7 +91,7 @@ export function MapUnavailable({
       document.removeEventListener("visibilitychange", check);
       details.removeEventListener("toggle", check);
     };
-  }, [blocked, onRetry]);
+  }, [blockReason, onRetry]);
 
   const form = (
     <FeedbackForm
@@ -104,7 +104,7 @@ export function MapUnavailable({
   return (
     <main className="map-unavailable">
       <div>
-        {blocked ? (
+        {blockReason === "temporary" ? (
           <>
             <h1>Karta se trenutačno ne može prikazati</h1>
             <p>
@@ -119,6 +119,18 @@ export function MapUnavailable({
             <details ref={report}>
               <summary>Prijavi grešku</summary>
               <p>Zatvorite obrazac za nastavak automatskih pokušaja.</p>
+              {form}
+            </details>
+          </>
+        ) : blockReason === "disabled" ? (
+          <>
+            <h1>Karta se ne može prikazati</h1>
+            <p>
+              U pregledniku je isključen WebGL, grafička funkcija potrebna za
+              prikaz karte. Pokušajte otvoriti kartu u drugom pregledniku.
+            </p>
+            <details>
+              <summary>Tehnički podaci i prijava greške</summary>
               {form}
             </details>
           </>

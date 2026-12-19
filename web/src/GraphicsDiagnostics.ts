@@ -429,24 +429,44 @@ export interface MapFailure {
   diagnosticsError?: ReturnType<typeof describeError>;
 }
 
-// Chromium can block new contexts across sites after a GPU reset. Sometimes
-// the original error is a shader failure and only the probes see the block.
-export function isWebGLTemporarilyBlocked(failure: MapFailure): boolean {
-  const blocked = "Web page caused context loss and was blocked";
-  const { message } = failure.error;
-  if (
-    message === blocked ||
-    (typeof message === "object" &&
-      message !== null &&
-      "statusMessage" in message &&
-      message.statusMessage === blocked)
-  ) {
-    return true;
-  }
-  const { webgl1, webgl2 } = failure.diagnostics ?? {};
-  return [webgl1?.map, webgl1?.relaxed, webgl2?.map, webgl2?.relaxed].some(
-    (probe) => probe?.creationErrors.includes(blocked),
+function isDisabledMessage(message: unknown): boolean {
+  return (
+    typeof message === "string" &&
+    (message.startsWith("WebGL disabled") ||
+      message.includes("disabled by site settings policy"))
   );
+}
+
+// Sometimes the original error is a shader failure and only the probes
+// see the browser's reason for refusing new contexts.
+export function getWebGLBlockReason(
+  failure: MapFailure,
+): "temporary" | "disabled" | undefined {
+  const { message } = failure.error;
+  const status =
+    typeof message === "object" &&
+    message !== null &&
+    "statusMessage" in message
+      ? message.statusMessage
+      : message;
+  const { webgl1, webgl2 } = failure.diagnostics ?? {};
+  const probes = [webgl1?.map, webgl1?.relaxed, webgl2?.map, webgl2?.relaxed];
+  const messages = [status];
+  for (const probe of probes) {
+    if (probe) {
+      messages.push(...probe.creationErrors);
+    }
+  }
+  if (messages.includes("Web page caused context loss and was blocked")) {
+    return "temporary";
+  }
+  // One WebGL version may be disabled while the other still works.
+  if (
+    !probes.some((probe) => probe?.contextCreated) &&
+    messages.some(isDisabledMessage)
+  ) {
+    return "disabled";
+  }
 }
 
 // Rebuild when a context works, or when both APIs explicitly report that
@@ -461,9 +481,7 @@ export function shouldRetryMap(): boolean {
       let disabled = false;
       canvas.addEventListener("webglcontextcreationerror", (event) => {
         const { statusMessage } = event as WebGLContextEvent;
-        disabled =
-          statusMessage.startsWith("WebGL disabled") ||
-          statusMessage.includes("disabled by site settings policy");
+        disabled = isDisabledMessage(statusMessage);
       });
       gl = canvas.getContext(type, MAP_CONTEXT_ATTRIBUTES) as GL | null;
       if (gl && !gl.isContextLost()) {
