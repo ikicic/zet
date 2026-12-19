@@ -22,8 +22,42 @@
   max-width: 576px;
 }
 
+.map-unavailable h1,
+.map-unavailable p,
+.map-unavailable summary {
+  text-align: center;
+  text-wrap: balance;
+}
+
 .map-unavailable h1 {
   font-size: 1.5rem;
+}
+
+.map-unavailable p {
+  line-height: 1.45;
+}
+
+@media (max-width: 576px) {
+  .map-unavailable {
+    padding-inline: 10px;
+  }
+
+  .map-unavailable h1,
+  .map-unavailable p {
+    text-wrap: pretty;
+  }
+}
+
+.recovery-countdown {
+  display: inline-block;
+  margin-left: 0.3em;
+  font-variant-numeric: tabular-nums;
+}
+
+.map-unavailable summary {
+  cursor: pointer;
+  color: #0056b3;
+  padding: 12px 0;
 }
 
 .map-unavailable .feedback-textarea {

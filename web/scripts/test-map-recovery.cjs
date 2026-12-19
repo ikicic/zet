@@ -230,6 +230,95 @@ module.exports = async function recoveryTests() {
     }
   };
   try {
+    const { MapUnavailable } = load("./MapUnavailable");
+    const { describeError } = load("./GraphicsDiagnostics");
+    const blocked = "Web page caused context loss and was blocked";
+    const creationFailure = (statusMessage) => ({
+      error: describeError(
+        new Error(
+          JSON.stringify({
+            message: "Failed to initialize WebGL",
+            type: "webglcontextcreationerror",
+            statusMessage,
+          }),
+        ),
+      ),
+    });
+    const blockedProbe = {
+      ...probe("not-run"),
+      contextCreated: false,
+      creationErrors: [blocked],
+    };
+    for (const failure of [
+      creationFailure(blocked),
+      {
+        ...normal,
+        diagnostics: {
+          ...normal.diagnostics,
+          webgl1: { map: blockedProbe, relaxed: blockedProbe },
+          webgl2: { map: blockedProbe, relaxed: blockedProbe },
+        },
+      },
+    ]) {
+      root = createRoot(container);
+      await act(() =>
+        root.render(
+          createElement(MapUnavailable, {
+            failure,
+            onRetry: () => {
+              throw new Error("Report interrupted");
+            },
+          }),
+        ),
+      );
+      const details = container.querySelector("details");
+      check(
+        details &&
+          !details.open &&
+          container.innerText.includes("greške u svojem grafičkom sustavu") &&
+          container.innerText.includes("Procijenjeno vrijeme čekanja") &&
+          container.querySelector(".recovery-countdown")?.textContent ===
+            "2:00" &&
+          container.innerText.includes("ponovno pokrenuti preglednik") &&
+          !reportField().checkVisibility() &&
+          !submissions.length,
+        "Temporary WebGL block should show recovery advice and collapsed feedback",
+      );
+      await act(() => details.querySelector("summary").click());
+      const message = reportField().value;
+      check(
+        details.open &&
+          reportField().checkVisibility() &&
+          message === formatMapFailureMessage(failure),
+        "Expanding the report lost the original diagnostics",
+      );
+      await act(() => container.querySelector(".feedback-submit").click());
+      const sent = submissions.pop();
+      check(
+        sent?.kind === "map-error" && sent.message === message,
+        "Expanded WebGL report could not be submitted",
+      );
+      await unmount();
+    }
+    root = createRoot(container);
+    await act(() =>
+      root.render(
+        createElement(MapUnavailable, {
+          failure: creationFailure("WebGL disabled by site settings policy."),
+        }),
+      ),
+    );
+    check(
+      !container.querySelector("details") &&
+        reportField().checkVisibility() &&
+        !container.querySelector(".recovery-countdown"),
+      "A browser policy block was mistaken for a temporary block",
+    );
+    await unmount();
+    passed.push(
+      "Only temporary WebGL blocks show retry advice and expandable reports",
+    );
+
     for (const scenario of [
       "constructor",
       "allocation",
@@ -473,12 +562,17 @@ module.exports = async function recoveryTests() {
     );
     passed.push("Marker canvas failures during redraw offer feedback");
     await unmount();
-    layer = null;
-    await mount();
-    await act(async () =>
-      socket.emit("message", { type: "app-version", version: meta.content }),
-    );
-    await waitFor(() => layer, "vehicle layer");
+    const setHidden = (hidden) => {
+      if (hidden) {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value: "hidden",
+        });
+      } else {
+        delete document.visibilityState;
+      }
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
     const feed = (present, trip = "first", route = 2, shape = "a") => ({
       timestamp: Date.now() / 1000,
       activeStaticKey: "recovery-test",
@@ -494,6 +588,144 @@ module.exports = async function recoveryTests() {
         directionDegrees: present ? [null] : [],
       },
     });
+    // Simulate Chromium refusing new WebGL contexts, then allowing them
+    // again. The active socket should supply the first restored frame.
+    const proto = HTMLCanvasElement.prototype;
+    const getContext = proto.getContext;
+    let creationError = blocked;
+    let attempts = 0;
+    let probes = 0;
+    layer = null;
+    proto.getContext = function (type, options) {
+      if (type === "webgl" || type === "webgl2") {
+        if (this.classList.contains("maplibregl-canvas")) {
+          attempts++;
+        }
+        if (this.width === 1 && this.height === 1) {
+          probes++;
+        }
+        if (creationError) {
+          this.dispatchEvent(
+            new WebGLContextEvent("webglcontextcreationerror", {
+              statusMessage: creationError,
+            }),
+          );
+          return null;
+        }
+      }
+      return getContext.call(this, type, options);
+    };
+    try {
+      await mount();
+      await waitFor(
+        () => container.querySelector("details"),
+        "temporary WebGL block",
+      );
+      const details = container.querySelector("details");
+      const socketCount = sockets.length;
+      const initialAttempts = attempts;
+      await act(async () => socket.emit("message", feed(false)));
+      await act(async () => socket.emit("message", feed(true)));
+      const countdown = () => container.querySelector(".recovery-countdown");
+      await waitFor(
+        () => countdown()?.textContent === "1:59",
+        "first second of the estimated wait",
+      );
+      // Simulate spending more than two minutes in the background. The
+      // estimate should expire on return, but retries must continue.
+      const realNow = Date.now;
+      try {
+        setHidden(true);
+        Date.now = () => realNow() + 121000;
+        await act(() => setHidden(false));
+        check(
+          !countdown() && container.innerText.includes("dulje od očekivanog"),
+          "The estimate restarted or froze after a long background stay",
+        );
+      } finally {
+        Date.now = realNow;
+      }
+      const probesAtExpiry = probes;
+      await waitFor(
+        () => probes > probesAtExpiry,
+        "automatic WebGL retry after the estimate expired",
+        7000,
+      );
+      check(
+        attempts === initialAttempts && !layer,
+        "Rebuilt MapLibre while still blocked",
+      );
+      details.querySelector("summary").click();
+      const before = probes;
+      creationError = null;
+      setHidden(true);
+      setHidden(false);
+      check(probes === before && details.open, "Recovery interrupted feedback");
+      setHidden(true);
+      details.querySelector("summary").click();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      check(probes === before, "Recovery probed a hidden tab");
+      details.querySelector("summary").click();
+      setHidden(false);
+      check(probes === before && details.open, "Recovery interrupted feedback");
+      // Only the toggle event can resume the paused retry loop here.
+      details.querySelector("summary").click();
+      await waitFor(
+        () => layer?.lastRendered[0]?.vehicle?.vehicleId === "102202",
+        "automatic recovery with the latest feed",
+      );
+      check(
+        sockets.length === socketCount &&
+          attempts === initialAttempts + 1 &&
+          !container.querySelector(".map-unavailable"),
+        "Automatic recovery duplicated the socket or map",
+      );
+      const after = probes;
+      setHidden(true);
+      setHidden(false);
+      check(probes === after, "WebGL checks continued after recovery");
+      passed.push(
+        "Temporary WebGL blocks retry automatically without interrupting feedback or reconnecting",
+      );
+      // A working map fails, then the temporary block becomes a policy
+      // restriction. The report must remember the earlier frame.
+      creationError = blocked;
+      await act(async () =>
+        callbacks.onCanvasError(new Error("Canvas failed")),
+      );
+      await waitFor(
+        () => container.querySelector("details"),
+        "temporary block after a rendered frame",
+      );
+      creationError = "disabled by site settings policy.";
+      await waitFor(
+        () =>
+          reportField()?.checkVisibility() &&
+          !container.querySelector("details"),
+        "permanent WebGL failure after a temporary block",
+      );
+      const policyReport = parseReport(reportField().value);
+      check(
+        policyReport.initialization.mapPreviouslyRendered &&
+          policyReport.diagnostics.webgl2.map.creationErrors.includes(
+            creationError,
+          ),
+        "Retry lost the previous render flag or the new restriction",
+      );
+      passed.push(
+        "A policy restriction replaces automatic retries with updated feedback",
+      );
+    } finally {
+      proto.getContext = getContext;
+      delete document.visibilityState;
+      await unmount();
+    }
+    layer = null;
+    await mount();
+    await act(async () =>
+      socket.emit("message", { type: "app-version", version: meta.content }),
+    );
+    await waitFor(() => layer, "vehicle layer");
     const pageHeight = document.documentElement.scrollHeight;
     await act(async () =>
       container.querySelector('button[title="Filtar"]').click(),
@@ -591,17 +823,6 @@ module.exports = async function recoveryTests() {
     passed.push(
       "Repeated WebGL recovery restores vehicle layers, live updates and selection",
     );
-    const setHidden = (hidden) => {
-      if (hidden) {
-        Object.defineProperty(document, "visibilityState", {
-          configurable: true,
-          value: "hidden",
-        });
-      } else {
-        delete document.visibilityState;
-      }
-      document.dispatchEvent(new Event("visibilitychange"));
-    };
     // The browser can restore WebGL while MapLibre's style reload is still
     // waiting for an animation frame in a background tab.
     const beforeHiding = layer;

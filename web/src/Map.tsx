@@ -118,7 +118,9 @@ export function Map() {
   const mapContainer = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const mapLoadedRef = useRef<boolean>(false);
+  const mapPreviouslyRendered = useRef(false);
   const [mapFailure, setMapFailure] = useState<MapFailure | null>(null);
+  const retryMap = useCallback(() => setMapFailure(null), []);
   const [showInfo, setShowInfo] = useState<boolean>(false);
   const [showFilter, setShowFilter] = useState<boolean>(false);
   const selectedVehicleRef = useRef<Vehicle | null>(null);
@@ -146,6 +148,7 @@ export function Map() {
     : null;
   const selectedShapeRef = useRef<Shape | null>(null);
   const realTimeData = useRef<RealTimeState | null>(null);
+  const pendingFeed = useRef<CompressedRealTimeState | null>(null);
   const highlightedVehicleCriterion = useRef<HighlightedVehicleCriterion>(
     new HighlightedVehicleCriterion(),
   );
@@ -331,9 +334,17 @@ export function Map() {
     }
   };
 
-  // Initialize map
+  const applyFeed = (data: CompressedRealTimeState) => {
+    const state = decompressRealTimeState(data);
+    realTimeData.current = state;
+    setLastUpdateTime(state.timestamp * 1000);
+    redraw();
+    setActiveStaticKey(state.activeStaticKey);
+  };
+
+  // Retry only the map. The WebSocket and current selection stay alive.
   useEffect(() => {
-    if (!mapContainer.current) {
+    if (mapFailure || !mapContainer.current) {
       return;
     }
 
@@ -349,10 +360,14 @@ export function Map() {
     const center: [number, number] = [15.9819, 45.815];
     const initialization = {
       step: "map constructor",
-      mapPreviouslyRendered: false,
       contextLossObserved: false,
       contextRestorationObserved: false,
     };
+    const snapshotInitialization = (step = initialization.step) => ({
+      ...initialization,
+      step,
+      mapPreviouslyRendered: mapPreviouslyRendered.current,
+    });
     // Capture non-bubbling events even before MapLibre returns the map.
     const container = mapContainer.current;
     const recordLoss = () => {
@@ -404,12 +419,15 @@ export function Map() {
         maplibregl.getVersion(),
       );
       mapContainer.current.replaceChildren();
-      setMapFailure({ ...failure, initialization });
+      setMapFailure({ ...failure, initialization: snapshotInitialization() });
       return;
     }
     initialization.step = "map load";
     mapRef.current = map;
-    setMapFailure(null);
+    if (pendingFeed.current) {
+      applyFeed(pendingFeed.current);
+      pendingFeed.current = null;
+    }
     if (STRESS_MODE) {
       const animationStart = performance.now();
       const animateMap = (now: number) => {
@@ -604,7 +622,7 @@ export function Map() {
           maplibregl.getVersion(),
           "map-layers",
         ),
-        initialization: { ...initialization, step },
+        initialization: snapshotInitialization(step),
       });
     };
     const waitForRecovery = () => {
@@ -700,11 +718,12 @@ export function Map() {
     };
 
     // MapLibre renders the base map before "load". Count the first completed
-    // frame with our layers, and remember it across context restorations.
+    // frame with our layers, and remember it even if we rebuild the map.
     const recordFirstRender = () => {
-      if (!mapLoadedRef.current || map.painter.context.gl.isContextLost())
+      if (!mapLoadedRef.current || map.painter.context.gl.isContextLost()) {
         return;
-      initialization.mapPreviouslyRendered = true;
+      }
+      mapPreviouslyRendered.current = true;
       map.off("render", recordFirstRender);
     };
     map.on("render", recordFirstRender);
@@ -749,9 +768,10 @@ export function Map() {
       mapRef.current = null;
       mapLoadedRef.current = false;
       newsControlRef.current = null;
+      filterControlRef.current = null;
     };
     return cleanup;
-  }, []);
+  }, [mapFailure]);
 
   useEffect(() => {
     selectedShapeRef.current = selectedShape;
@@ -765,7 +785,7 @@ export function Map() {
   }, [bigStaticError]);
 
   useEffect(() => {
-    if (activeStaticKey == null) {
+    if (mapFailure || activeStaticKey == null) {
       return;
     }
     if (
@@ -776,7 +796,7 @@ export function Map() {
         setLoadedSmallStaticData({ key: activeStaticKey, data: data });
       });
     }
-  }, [activeStaticKey, loadedSmallStaticData]);
+  }, [mapFailure, activeStaticKey, loadedSmallStaticData]);
 
   // WebSocket connection and updates with reconnection logic.
   // Version announcements must still work if the map cannot initialize.
@@ -809,7 +829,6 @@ export function Map() {
           void appUpdater?.handleVersion(data);
           return;
         }
-        if (!mapRef.current) return;
         if (isNewsStatus(data)) {
           if (seenNewsVersionRef.current === null) {
             seenNewsVersionRef.current = data.version;
@@ -819,13 +838,12 @@ export function Map() {
           setNewsStatus(data);
           return;
         }
-        const stateData = data as CompressedRealTimeState;
-        const state: RealTimeState = decompressRealTimeState(stateData);
-        realTimeData.current = state;
-        setLastUpdateTime(state.timestamp * 1000);
-        // Try to display data - redraw() will check if map is ready
-        redraw();
-        setActiveStaticKey(state.activeStaticKey);
+        if (!mapRef.current) {
+          // Keep only the latest snapshot until a map can display it.
+          pendingFeed.current = data;
+          return;
+        }
+        applyFeed(data);
       });
 
       ws.addEventListener("close", () => {
@@ -898,7 +916,7 @@ export function Map() {
   }, [filterState]);
 
   if (mapFailure) {
-    return <MapUnavailable failure={mapFailure} />;
+    return <MapUnavailable failure={mapFailure} onRetry={retryMap} />;
   }
 
   return (
